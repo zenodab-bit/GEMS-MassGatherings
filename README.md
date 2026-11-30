@@ -23,7 +23,8 @@ julia -t 8 run.jl
 
 `-t 8` uses 8 threads, about twice as fast ([Reproducibility and speed](docs/reproducibility.md)). Results go to `Results/`.
 
-- **`config/user_config.jl`**: the events, transmission, GEMS configuration and seed ([Configuring events](docs/events.md)).
+- **`config/user_config.jl`**: the events, the GEMS configuration and seed ([Configuring events](docs/events.md)).
+- **`config/config_concert_covid.toml`**: the GEMS configuration: disease, contacts and transmission rate per setting (events: `global_rate`), simulation length ([Transmission](docs/events.md#transmission)).
 - **`run.jl`**: replicates, validation, the population, and experiments, all off by default ([Experiments](docs/experiments.md)).
 
 ## The population

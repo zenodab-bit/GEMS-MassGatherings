@@ -1,7 +1,7 @@
 # ===========================================================================
 # utils.jl
 #
-# Small helpers: contact-number and probability distributions, age groups,
+# Small helpers: contact-number distributions, age groups,
 # plot colours and table formatting.
 # ===========================================================================
 
@@ -25,26 +25,6 @@ function sample_n_contacts(rng, mean, std)
     end
     r, p = negbin_params(mean, std)
     return rand(rng, NegativeBinomial(r, p))
-end
-
-# (α, β) for Gamma, for any mean, std > 0. Unbounded above, so clamp it
-# when used as a probability (as prepare_population does).
-function gamma_params(mean, std)
-    variance = std^2
-    β = variance / mean
-    α = mean / β
-    return α, β
-end
-
-# (α, β) for Beta, which stays within [0, 1]. Needs 0 < mean < 1 and
-# std^2 < mean * (1 - mean).
-function beta_params(mean, std)
-    0 < mean < 1 || error("beta_params: mean ($mean) must be between 0 and 1.")
-    variance = std^2
-    variance < mean * (1 - mean) ||
-        error("beta_params: std ($std) too large for mean $mean; a Beta needs std^2 < mean * (1 - mean) = $(mean * (1 - mean)).")
-    k = mean * (1 - mean) / variance - 1
-    return mean * k, (1 - mean) * k
 end
 
 

@@ -26,7 +26,6 @@ include("validation.jl")     # checks of a finished run
 
 # configuring events (config/user_config.jl)
 export EventSection, Category, Venue, Stage, StagedCategory, EventConfig, validate_config
-export gamma_params, beta_params
 # running (run.jl)
 export run_scenario, run_comparison, run_sweep, with_date, with_date_range
 # GEMS finds these by the names written in the TOML, which only match

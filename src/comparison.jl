@@ -62,25 +62,35 @@ end
 infections_before(inf_log::DataFrame, d::Integer) =
     sort!([(t, a, b, s) for (t, a, b, s) in zip(inf_log.tick, inf_log.id_a, inf_log.id_b, inf_log.setting_type) if t < d])
 
+# A run's infection logs, one per replicate: from its BatchData, or as
+# loaded from disk (a sweep's saved run without events: (; logs)).
+run_logs(run) = hasproperty(run, :logs) ? run.logs : [infections(rd) for rd in runs(run.bd)]
+
+# The columns compare_runs needs, to save a run's logs compactly.
+slim_log(inf_log::DataFrame) = select(inf_log, :tick, :id_a, :id_b, :setting_type)
+
+# r -> everyone assigned to an event in replicate r (one set for all
+# replicates unless they drew their own attendance).
+function attendee_ids_per_replicate(run)
+    sets = [Set{Int32}(run.people.id[i] for idxs in values(s.attendees) for i in idxs) for s in run.setups]
+    return r -> sets[length(sets) == 1 ? 1 : r]
+end
+
 # Compares the runs pair by pair; saves comparison.csv (one row per pair),
 # comparison.txt (also shown on screen) and comparison.png into folder, and
 # returns the per-pair table.
 function compare_runs(with, without, folder)
     events, last_day = with.events, with.last_day
     first_day = isempty(events) ? nothing : minimum(e.date for e in events)
-    # per replicate (or one set for all), everyone assigned to an event
-    attendee_sets = [Set{Int32}(with.people.id[i] for idxs in values(s.attendees) for i in idxs)
-                     for s in with.setups]
-    attendee_ids(r) = attendee_sets[length(attendee_sets) == 1 ? 1 : r]
+    attendee_ids = attendee_ids_per_replicate(with)
 
-    runs_with, runs_without = runs(with.bd), runs(without.bd)
-    length(runs_with) == length(runs_without) ||
+    logs_with, logs_without = run_logs(with), run_logs(without)
+    length(logs_with) == length(logs_without) ||
         error("The two runs have different numbers of replicates.")
 
     rows = []
     daily_with, daily_without = Vector{Vector{Int}}(), Vector{Vector{Int}}()
-    for (r, (rd_w, rd_o)) in enumerate(zip(runs_with, runs_without))
-        log_w, log_o = infections(rd_w), infections(rd_o)
+    for (r, (log_w, log_o)) in enumerate(zip(logs_with, logs_without))
         d_w, d_o = daily_infections(log_w, last_day), daily_infections(log_o, last_day)
         push!(daily_with, d_w)
         push!(daily_without, d_o)

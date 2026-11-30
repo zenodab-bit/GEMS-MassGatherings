@@ -16,7 +16,7 @@ With `vary_per_replicate`, the first four use replicate 1's setup.
 
 **Susceptible to Absent**: sanity checks against the whole population, assuming attendees are a random sample, which repeat attendees aren't. Only very large Z-scores matter; "n/a" means one replicate.
 
-**Infected**: a real test of the event code. Per replicate, it computes the expected infections from who was present and infectious, using the intended rules (contacts drawn with each section's mean and std, capped at those present, plus cross-section contacts; each infecting with the infecter's probability), without reusing the simulation code. The Z-score is the mean of the per-replicate differences over their standard error, so it needs at least 2 replicates, and few replicates give unreliable values; with many, |Z| above about 3 is worth a look. The shared inputs (attendees, `transmission_prob`, contact numbers) aren't tested.
+**Infected**: a real test of the event code. Per replicate, it computes the expected infections from who was present and infectious, using the intended rules (contacts drawn with each section's mean and std, capped at those present, plus cross-section contacts; each infecting with the events' `global_rate`), without reusing the simulation code. The Z-score is the mean of the per-replicate differences over their standard error, so it needs at least 2 replicates, and few replicates give unreliable values; with many, |Z| above about 3 is worth a look. The shared inputs (attendees, `global_rate`, contact numbers) aren't tested.
 
 ## The quick test
 

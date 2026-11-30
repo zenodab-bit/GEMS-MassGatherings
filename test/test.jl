@@ -13,7 +13,7 @@ import Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 
 using MassGatherings
-using Distributions   # Gamma, for transmission_dist
+
 using TOML            # to write the test's own copy of the TOML
 
 
@@ -36,7 +36,8 @@ open(io -> TOML.print(io, config), test_configfile, "w")
 
 gems_seed = 42    # fixed, so test runs can be compared with each other
 
-transmission_dist = Gamma(gamma_params(0.3, 0.1)...)
+# an event rate other than the TOML's, to exercise run_scenario's rates override
+rates = (; global_rate = 0.2)
 
 # two sections, :section mode, core + loyalty + cross-section contacts
 category_1 = Category(
@@ -124,7 +125,7 @@ results_dir = normpath(joinpath(@__DIR__, "..", "Results"))
 test_number = findfirst(i -> !isdir(joinpath(results_dir, "test_$i")), 1:typemax(Int))
 
 scenario = (;
-    transmission_dist,
+    rates,
     configfile = test_configfile,
     synthetic = (; n = pop_size),
     n_simulations,
@@ -145,12 +146,19 @@ try
     # moves the football's 10-day window; only the events change, so the
     # run without events is shared
     if test_sweep
-        run_sweep(event_config; scenario...,
-            vary_per_replicate = [:attendance, :transmission],
-            results_name = "test_$test_number/sweep",
+        sweep_settings = (; vary_per_replicate = [:attendance],
             sweep_label = "football window start",
-            sweep_values = [10, 30],
             sweep = start -> (; event_config = with_date_range(event_config, 4, (start, start + 10))))
+        run_sweep(event_config; scenario..., sweep_settings...,
+            results_name = "test_$test_number/sweep", sweep_values = [10, 30])
+        # resumed with one more value: 10 and 30 are read back, the run
+        # without events comes from its saved logs, only 50 runs
+        run_sweep(event_config; scenario..., sweep_settings...,
+            results_name = nothing, resume = joinpath(results_dir, "test_$test_number", "sweep"),
+            sweep_values = [10, 30, 50])
+        # only the runs with events
+        run_sweep(event_config; scenario..., sweep_settings...,
+            results_name = "test_$test_number/sweep_no_compare", sweep_values = [10, 30], compare = false)
     end
 finally
     rm(test_configfile; force=true)

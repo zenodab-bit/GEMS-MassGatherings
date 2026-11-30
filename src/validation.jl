@@ -283,14 +283,14 @@ end
 
 # Expected infections per event and replicate. A susceptible present in
 # section s escapes with probability
-#   Π over infectious i in s:                         1 - c_s / m_s * p_i
-#   Π over infectious i in another section t of the draw: 1 - c'_t / m'_t * p_i
+#   Π over infectious i in s:                         1 - c_s / m_s * p
+#   Π over infectious i in another section t of the draw: 1 - c'_t / m'_t * p
 # c_s: expected capped contacts in s; m_s: others present in s; c'_t, m'_t:
 # the same for t's cross-section contacts, among those present outside t;
-# p_i: i's transmission_prob. Expected infected = S * (1 - escape), S the
-# susceptible attendees (event_results). Returns event id => one value per
-# replicate.
-function expected_infected_at_events(events, people, setups, bd, event_results)
+# p: the events' transmission rate (global_rate). Expected infected =
+# S * (1 - escape), S the susceptible attendees (event_results). Returns
+# event id => one value per replicate.
+function expected_infected_at_events(events, people, setups, bd, event_results, p)
     expected = Dict(e.id => Float64[] for e in events)
     # one group per draw, and per stage for staged categories (own pass each)
     draws = unique((e.category_id, e.draw_id, e.stage_id) for e in events)
@@ -313,18 +313,14 @@ function expected_infected_at_events(events, people, setups, bd, event_results)
                 m = length(present[e.id]) - 1
                 if m > 0
                     c = expected_capped_contacts(e.mean_contacts, e.std_contacts, m)
-                    for i in infectious[e.id]
-                        escape *= 1 - c / m * s.transmission_prob[i]
-                    end
+                    escape *= (1 - c / m * p)^length(infectious[e.id])
                 end
                 for t in group   # infecters in the draw's other sections
                     (t.id != e.id && t.cross_section_mean_contacts > 0) || continue
                     m2 = n_draw - length(present[t.id])
                     m2 > 0 || continue
                     c2 = expected_capped_contacts(t.cross_section_mean_contacts, t.cross_section_std_contacts, m2)
-                    for i in infectious[t.id]
-                        escape *= 1 - c2 / m2 * s.transmission_prob[i]
-                    end
+                    escape *= (1 - c2 / m2 * p)^length(infectious[t.id])
                 end
                 push!(expected[e.id], event_results[r][e.id].susceptible * (1 - escape))
             end
@@ -336,7 +332,7 @@ end
 # Each event's compartments against expected values, as Z-scores: for
 # Susceptible to Absent, population prevalence (sanity checks); for
 # Infected, expected_infected_at_events (a real test; see docs/validation.md).
-function validate_epidemic_state(aggregated, events, bd, event_config, people, setups, event_results)
+function validate_epidemic_state(aggregated, events, bd, event_config, people, setups, event_results, global_rate)
     println("\n=== Epidemic State Validation ===")
 
     n_runs = length(runs(bd))
@@ -370,7 +366,7 @@ function validate_epidemic_state(aggregated, events, bd, event_config, people, s
         println("  $(rpad(label, 20)) $(rpad(fmt(expected), 12)) $(rpad(fmt(observed), 12)) $z_str")
     end
 
-    infected_expected = expected_infected_at_events(events, people, setups, bd, event_results)
+    infected_expected = expected_infected_at_events(events, people, setups, bd, event_results, global_rate)
 
     for event in events
         metrics = aggregated[event.id]
@@ -410,7 +406,7 @@ end
 # Runs every check into validation.txt, then shows it on screen.
 function run_validation_checks(; people, events, event_config, attendees,
                                  core_groups, aggregated, event_results, bd, run_folder,
-                                 setups = [(; attendees, core_groups, transmission_prob = people.transmission_prob)])
+                                 global_rate, setups = [(; attendees, core_groups)])
     validation_file = joinpath(run_folder, "validation.txt")
     open(validation_file, "w") do io
         redirect_stdout(io) do
@@ -422,7 +418,7 @@ function run_validation_checks(; people, events, event_config, attendees,
             validate_category_attendance(events, event_config, attendees, core_groups)
             validate_results(aggregated, events)
             validate_demographics(people, events, event_config, attendees)
-            validate_epidemic_state(aggregated, events, bd, event_config, people, setups, event_results)
+            validate_epidemic_state(aggregated, events, bd, event_config, people, setups, event_results, global_rate)
         end
     end
     print(read(validation_file, String))

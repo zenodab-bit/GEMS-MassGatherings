@@ -13,7 +13,9 @@
 default_results_dir() = normpath(joinpath(@__DIR__, "..", "Results"))
 
 # One random stream per setup step, from the setup seed, so changing one
-# step doesn't reshuffle the others.
+# step doesn't reshuffle the others. `traits` drew the per-person
+# transmission probabilities, which are gone; it stays so the streams after
+# it (and so attendance and synthetic populations) don't change.
 function setup_streams(seed::Integer)
     setup_rng = Xoshiro(seed)
     return (events     = Xoshiro(rand(setup_rng, UInt64)),
@@ -22,14 +24,14 @@ function setup_streams(seed::Integer)
             population = Xoshiro(rand(setup_rng, UInt64)))
 end
 
-# Replicate r's own stream for :attendance or :transmission
-# (vary_per_replicate), from draws after setup_streams' four.
+# Replicate r's own stream for :attendance (vary_per_replicate), from draws
+# after setup_streams' four. Draw 5 was for the per-person transmission
+# probabilities; skipped, so attendance draws stay as they were.
 function replicate_stream(setup_seed::Integer, kind::Symbol, r::Integer)
+    kind == :attendance || error("Unknown kind $kind: use :attendance.")
     setup_rng = Xoshiro(setup_seed)
     draws = [rand(setup_rng, UInt64) for _ in 1:6]   # 1-4: setup_streams
-    base_seed = kind == :transmission ? draws[5] : kind == :attendance ? draws[6] :
-                error("Unknown kind $kind: use :attendance or :transmission.")
-    return Xoshiro(base_seed + UInt64(r))
+    return Xoshiro(draws[6] + UInt64(r))
 end
 
 # Calls f with the population as GEMS needs it: the table, or with a
@@ -100,7 +102,9 @@ end
 # population and assigns attendees, runs GEMS, then analyses, saves and
 # (optionally) validates. run.jl, test.jl, comparisons and sweeps all call it.
 #
-#   event_config, transmission_dist, configfile - as in config/user_config.jl
+#   event_config, configfile - as in config/user_config.jl
+#   rates             - replaces some of the TOML's transmission rates, e.g.
+#                       (; global_rate = 0.1); (;) for none
 #   population        - a .jld2 file (table under "data"), a table, or
 #                       nothing for a synthetic one (settings in
 #                       `synthetic`); never changed: each call uses a copy
@@ -108,9 +112,9 @@ end
 #   setup_seed        - default: the TOML's Simulation seed
 #   gems_seed         - nothing for a random one (printed and saved)
 #   events_on         - false: set up as usual, but no event takes place
-#   vary_per_replicate - [], [:attendance], [:transmission] or both: drawn
-#                       per replicate instead of shared (event dates and
-#                       sizes are always shared)
+#   vary_per_replicate - [] or [:attendance]: who attends what drawn per
+#                       replicate instead of shared (event dates and sizes
+#                       are always shared)
 #   histories         - replicates to run, e.g. [7], exactly as in a full
 #                       run; nothing for 1:n_simulations
 #   branch_day, n_futures - see branch!; branch_day = nothing: no branching
@@ -123,8 +127,8 @@ end
 # stage_passes (per run: (person id, day) => stage), run_folder,
 # setup_seed, gems_seed_used and last_day.
 function run_scenario(event_config::EventConfig;
-                      transmission_dist,
                       configfile::AbstractString,
+                      rates = (;),
                       population = nothing,
                       synthetic = (; n = 100_000),
                       settings_file = nothing,
@@ -170,8 +174,11 @@ function run_scenario(event_config::EventConfig;
     end
 
     vary = Symbol.(collect(vary_per_replicate))
-    all(in((:attendance, :transmission)), vary) && allunique(vary) ||
-        error("vary_per_replicate may only contain :attendance and :transmission, got $(repr(vary_per_replicate)).")
+    :transmission in vary &&
+        error("vary_per_replicate = [:transmission] is gone: transmission rates are now per setting " *
+              "(the TOML's transmission_function parameters), the same for everyone.")
+    all(==(:attendance), vary) && allunique(vary) ||
+        error("vary_per_replicate may only contain :attendance, got $(repr(vary_per_replicate)).")
 
     isnothing(histories) ||
         (histories isa AbstractVector && !isempty(histories) && all(h -> h isa Integer && h >= 1, histories) &&
@@ -189,7 +196,7 @@ function run_scenario(event_config::EventConfig;
     # staged categories need each run's pass_infections, so they run one by one too
     staged = any(c -> c isa StagedCategory, event_config.categories)
 
-    transmission_func = SettingRate()
+    transmission_func = setting_rate_from_toml(configfile; overrides = rates)
 
     # A GEMS batch of n_runs replicates on `pop` (a table, or its file),
     # whose event columns are in `people`.
@@ -227,12 +234,12 @@ function run_scenario(event_config::EventConfig;
     stage_passes = Dict{Tuple{Int32,Int16},Int}[]
     if isempty(vary) && !labelled && !staged
         # one setup shared by every replicate: one GEMS batch
-        people, age_groups, sex_levels = prepare_population(event_config, streams.traits, base, transmission_dist)
+        people, age_groups, sex_levels = prepare_population(event_config, base)
         attendees, core_groups = assign_events!(people, events, event_config, streams.assign)
         bd = with_population_for_gems(people, settings_file) do pop
             BatchData(make_batch(pop, n_simulations, people); rd_style = "EssentialResultData", seed = gems_seed_used)
         end
-        setups = [(; attendees, core_groups, transmission_prob = people.transmission_prob)]
+        setups = [(; attendees, core_groups)]
         append!(stage_passes, [Dict{Tuple{Int32,Int16},Int}() for _ in 1:n_simulations])
     else
         # one by one, with the seeds GEMS's batch would use, into one
@@ -243,12 +250,10 @@ function run_scenario(event_config::EventConfig;
         # history h's setup: shared, or its own (vary_per_replicate)
         function make_setup(h)
             fresh = setup_streams(setup_seed)   # from their start, as for shared setups
-            traits_rng = :transmission in vary ? replicate_stream(setup_seed, :transmission, h) : fresh.traits
             assign_rng = :attendance in vary ? replicate_stream(setup_seed, :attendance, h) : fresh.assign
-            people_h, _, _ = prepare_population(event_config, traits_rng, copy(base), transmission_dist)
+            people_h, _, _ = prepare_population(event_config, copy(base))
             attendees_h, core_groups_h = assign_events!(people_h, events, event_config, assign_rng)
-            return people_h, (; attendees = attendees_h, core_groups = core_groups_h,
-                                transmission_prob = people_h.transmission_prob)
+            return people_h, (; attendees = attendees_h, core_groups = core_groups_h)
         end
         shared = isempty(vary) ? make_setup(1) : nothing
         processor = GEMS.BatchProcessor(; keep_rundata = true, master_seed = gems_seed_used)
@@ -300,7 +305,9 @@ function run_scenario(event_config::EventConfig;
         n_simulations, run_validation, settings_file, events_on,
         population = isnothing(population) ? "synthetic $(synthetic)" :
                      population isa AbstractString ? population : "a table passed in",
-        vary_per_replicate = string.(vary), branch_day, n_futures, histories, run_info...,
+        vary_per_replicate = string.(vary), branch_day, n_futures, histories,
+        rates = isempty(rates) ? "as in the TOML" : Dict(string(k) => v for (k, v) in pairs(rates)),
+        run_info...,
         setup_seed, gems_seed = gems_seed_used)
     save_raw_results(run_folder, events, event_results, setups, people;
                      labels = labelled ? run_labels : nothing)
@@ -312,10 +319,11 @@ function run_scenario(event_config::EventConfig;
     # written to validation.txt, then shown on screen
     if run_validation
         run_validation_checks(; people, events, event_config, attendees,
-                              core_groups, aggregated, event_results, bd, run_folder, setups)
+                              core_groups, aggregated, event_results, bd, run_folder, setups,
+                              global_rate = transmission_func.global_rate)
     end
 
     return (; events, people, attendees, core_groups, setups, bd, event_results, aggregated,
-              stage_passes, run_folder, setup_seed, gems_seed_used, last_day)
+              stage_passes, run_folder, setup_seed, gems_seed_used, last_day, transmission_func)
 end
 

@@ -2,7 +2,7 @@
 
 ## Seeds
 
-1. **`seed` in the TOML** (`[Simulation]`) sets the setup: events, transmission probabilities, attendance and a synthetic population. Each step has its own stream from it, so changing one (e.g. an event's size) doesn't reshuffle the others.
+1. **`seed` in the TOML** (`[Simulation]`) sets the setup: events, attendance and a synthetic population. Each step has its own stream from it, so changing one (e.g. an event's size) doesn't reshuffle the others.
 2. **`gems_seed` in `config/user_config.jl`** sets the epidemic. `nothing` picks a new one every run; it's printed and saved in `multievent_analysis.txt` and `run_info/run_info.toml`. Set it to that value to repeat a run.
 
 Replicate *h* always gets the *h*-th seed GEMS derives from `gems_seed`.

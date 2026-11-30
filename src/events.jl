@@ -93,7 +93,8 @@ with_draw(base, draw, n_draws) = n_draws > 1 ? "$(base)_$(draw)" : base
 function unique_labels(events)
     labels = [e.label for e in events]
     clashes = Set(l for l in labels if count(==(l), labels) > 1)
-    return [e.label in clashes ? reconstruct(e, label = e.name) : e for e in events]
+    # typed, so no events (every category off) still gives a Vector{Event}
+    return Event[e.label in clashes ? reconstruct(e, label = e.name) : e for e in events]
 end
 
 # The same for a StagedCategory: one Event per venue of every stage, all on

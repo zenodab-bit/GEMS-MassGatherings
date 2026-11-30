@@ -19,7 +19,7 @@ A few events can have a small effect next to the variation between runs, so comp
 
 ## Sweeps
 
-A sweep runs the comparison once per value of one setting:
+A sweep runs the comparison once per value of one setting (or only the runs with events, see below):
 
 - `sweep_values`: the values, or `nothing` (default);
 - `sweep_label`: their name in the output;
@@ -33,28 +33,38 @@ sweep_values = [10, 20, 30, 40, 50, 60, 70]
 sweep_label = "event day"
 sweep(day) = (; event_config = with_date(event_config, 1, day))
 
-# 2. the average transmission probability, with the std kept at 0.1
-sweep_values = [0.2, 0.25, 0.3, 0.35, 0.4]
-sweep_label = "mean transmission"
-sweep(m) = (; transmission_dist = Gamma(gamma_params(m, 0.1)...))
+# 2. the events' transmission rate (global_rate in the TOML)
+sweep_values = [0.1, 0.2, 0.3, 0.4]
+sweep_label = "event transmission rate"
+sweep(r) = (; rates = (; global_rate = r))
 ```
+
+Any other rate works the same way, e.g. `(; rates = (; municipality_rate = m))`.
 
 `with_date` needs `n_draws = 1`; for recurring categories, `with_date_range(event_config, id, (first, last))` moves the window. Both work for staged categories.
 
-All values use the same seeds. If `sweep` only changes `event_config`, the run without events is the same for every value and runs once: 7 values cost 8 runs instead of 14.
+All values use the same seeds. If `sweep` only changes `event_config` and/or `global_rate`, the run without events is the same for every value and runs once: 7 values cost 8 runs instead of 14.
 
-Results go to `Results/sweep_<n>sims_<date and time>/`: a `value_<value>/` folder per value (its runs and comparison), the shared `without_events/`, and `sweep.txt`, `.csv` and `.png` with one row or point per value.
+Results go to `Results/sweep_<n>sims_<date and time>/`: a `value_<value>/` folder per value (its runs and comparison), the shared `without_events/`, and `sweep.txt`, `.csv` and `.png` with one row or point per value. `sweep.csv` is also rewritten after every value, so a stopped sweep keeps its table so far.
+
+**Only the runs with events**: `sweep_compare = false` skips the runs without events. Faster, but the sweep then doesn't measure the events' effect (extra infections): per value it reports infections at events, total infections (with a 95% interval), infections among attendees and others, and the peak height and day. Each value's per-replicate table is `value_<value>/run_summary.csv`.
+
+**Stopping and resuming**: a stopped sweep (Ctrl+C, a closed terminal, a crash) keeps every finished value. To continue it, set
+
+```julia
+resume_sweep = joinpath(@__DIR__, "Results", "sweep_100sims_2026-11-30_16-44-32")
+```
+
+and run again: finished values (those with a `comparison.csv`, or `run_summary.csv` with `sweep_compare = false`) are read back, the rest run into the same folder, and `sweep.txt` and `sweep.png` cover all of them. `sweep_values` may include new values, e.g. to extend a sweep. The run without events isn't rerun either: its infection logs are saved in `without_events/infection_logs.jld2` (about 4–5 MB per replicate on Saalekreis); a sweep started before this existed reruns it once. The seeds, replicates, `vary_per_replicate`, `histories`, threads, Julia version and `sweep_compare` must match the stopped sweep (checked; `gems_seed = nothing` takes its seed). Event and TOML settings aren't checked: keep them unchanged.
 
 ## Varying the setup per replicate
 
-By default all replicates share one setup (events, `transmission_prob`, attendees), so they show the epidemic's variation *given that draw*. If the draw happens to be unusual, every replicate inherits it, and more replicates don't change that. `vary_per_replicate` lets each replicate draw parts for itself:
+By default all replicates share one setup (events, attendees), so they show the epidemic's variation *given that draw*. If the draw happens to be unusual, every replicate inherits it, and more replicates don't change that. `vary_per_replicate` lets each replicate draw parts for itself:
 
 | `vary_per_replicate` | Each replicate draws its own | Its spread then also shows |
 |---|---|---|
 | `[]` (default) | nothing | (only the epidemic's own randomness) |
 | `[:attendance]` | who attends what | how much it matters *who* goes |
-| `[:transmission]` | everyone's `transmission_prob` | how much it matters how infectious individuals happen to be |
-| `[:attendance, :transmission]` | both | both |
 
 Event dates and sizes stay shared. Each replicate's draw comes from its own stream, so the same seeds give the same draws. `attendance.jld2` then holds one attendee list per replicate, and validation checks replicate 1's assignment. Replicates run one by one, a few seconds slower each.
 

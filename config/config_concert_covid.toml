@@ -22,8 +22,33 @@
     [Pathogens.Covid19]
         [Pathogens.Covid19.transmission_function]
             type = "SettingRate"
-            # empty but required: transmission_prob is set in config/user_config.jl
+            # Probability that a contact infects, per setting type, the same for
+            # everyone (src/transmission.jl). Calibrated to Aleksandr's model
+            # (5_Transmission_day_var_upd.jl, stay-home 0.5) on Saalekreis, 120
+            # days, no events: R0 3.17 vs his 3.14, total infections, setting
+            # shares within ~1 point. His values -> these:
+            #  - households: his rates with his Poisson(2) contacts drawn WITH
+            #    replacement (several chances on one member per day), converted
+            #    per size to distinct contacts: r' = (1 - exp(-2r/(n-1))) / (E[min(N, n-1)]/(n-1)),
+            #    N ~ Poisson(2). His: 0, 0.036, 0.069, 0.091, 0.109, 0.123, 0.134,
+            #    0.144, 0.152, 0.159, 0.165, 0.171; large 0.2
+            #  - municipality 0.0595, office 0.36, school 0.062 lowered to make up
+            #    for his stay-home rule, which this model doesn't have
             [Pathogens.Covid19.transmission_function.parameters]
+                # households by size: entry k for k members; larger ones use household_rate_large
+                household_rates = [0.0, 0.08112, 0.09174, 0.09944, 0.10989, 0.12105,
+                                   0.13161, 0.14102, 0.14923, 0.15636, 0.16259, 0.16808]
+                household_rate_large = 0.19717
+                schoolclass_rate = 0.0547
+                schoolyear_rate = 0.0547
+                school_rate = 0.0547
+                schoolcomplex_rate = 0.0
+                office_rate = 0.331
+                department_rate = 0.331
+                workplace_rate = 0.331
+                workplacesite_rate = 0.0
+                municipality_rate = 0.0516
+                global_rate = 0.3           # all events: the mean of the per-person probability (Gamma, mean 0.3) his model uses at events
 
         [Pathogens.Covid19.progressions]
 
@@ -135,20 +160,24 @@
                     [0.150, 0.353, 0.212, 0.285]  # 80+
                 ]
 [Settings]
+    # Contacts per day: negative binomial (Poisson where std^2 <= mean). Means
+    # from Aleksandr's model; std scaled with the mean so std/mean stays as
+    # before (office 1.8/2.01, school class 2.3/2.27, municipality 0.65/1.21);
+    # households Poisson, as in his model.
 
     [Settings.Household]
     [Settings.Household.contact_sampling_method]
         type = "NegBinContacts"
         [Settings.Household.contact_sampling_method.parameters]
-            mean_contacts = 1.9
-            std_contacts = 2.07
+            mean_contacts = 2.0
+            std_contacts = 1.41   # <= sqrt(mean): Poisson, as in his model (the household size caps contacts anyway)
 
 [Settings.Office]
     [Settings.Office.contact_sampling_method]
         type = "NegBinContacts"
         [Settings.Office.contact_sampling_method.parameters]
-            mean_contacts = 1.8
-            std_contacts = 2.01
+            mean_contacts = 4.0
+            std_contacts = 4.47
 
 [Settings.School]
     [Settings.School.contact_sampling_method]
@@ -161,15 +190,15 @@
     [Settings.SchoolClass.contact_sampling_method]
         type = "NegBinContacts"
         [Settings.SchoolClass.contact_sampling_method.parameters]
-            mean_contacts = 2.3
-            std_contacts = 2.27
+            mean_contacts = 8.0
+            std_contacts = 7.90
 
 [Settings.Municipality]
     [Settings.Municipality.contact_sampling_method]
         type = "NegBinContacts"
         [Settings.Municipality.contact_sampling_method.parameters]
-            mean_contacts = 0.65
-            std_contacts = 1.21
+            mean_contacts = 5.0
+            std_contacts = 9.31
 
 [Settings.WorkplaceSite]
     [Settings.WorkplaceSite.contact_sampling_method]

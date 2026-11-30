@@ -4,13 +4,17 @@ Everything here is set in `config/user_config.jl`; the structs, with a comment o
 
 ## Transmission
 
-`transmission_dist` is the distribution each person's transmission probability is drawn from, once. Any Distributions.jl distribution works; values are kept within [0, 1]. It applies in every setting and never changes during a run.
+A contact infects with a fixed probability per **setting type**, the same for everyone. The rates are in the TOML, under `[Pathogens.Covid19.transmission_function.parameters]`:
 
-```julia
-transmission_dist = Gamma(gamma_params(0.3, 0.1)...)   # by mean and std (the default)
-transmission_dist = Beta(beta_params(0.3, 0.1)...)     # by mean and std, always within [0, 1]
-transmission_dist = Dirac(0.3)                          # the same for everyone
-```
+| Parameter | Setting |
+|---|---|
+| `household_rates`, `household_rate_large` | households, by size: entry *k* for *k* members, `household_rate_large` above that |
+| `schoolclass_rate`, `schoolyear_rate`, `school_rate`, `schoolcomplex_rate` | schools |
+| `office_rate`, `department_rate`, `workplace_rate`, `workplacesite_rate` | workplaces |
+| `municipality_rate` | municipalities |
+| `global_rate` | **all events** |
+
+All are required and must lie in [0, 1]. A rate only matters where the setting has contacts (the TOML's `[Settings]`), so settings with 0 contacts never use theirs. `run_scenario(...; rates = (; global_rate = 0.1))` replaces some rates for one run, e.g. in a sweep. Who meets whom at events, and how often, is set per section or venue below.
 
 ## Categories
 
@@ -99,4 +103,4 @@ GEMS simulates days 0 to `StopCriterion.limit` − 1. Events after that warn and
 
 ## The GEMS configuration (TOML)
 
-`config/config_concert_covid.toml` is a standard GEMS configuration: pathogen, settings, simulation length, start condition and setup seed. The transmission function's `parameters` and the GlobalSetting's contact method are empty on purpose: both are set in `config/user_config.jl`.
+`config/config_concert_covid.toml` is a standard GEMS configuration: pathogen, settings, simulation length, start condition and setup seed. It also holds the transmission rates (above) and each setting's contacts per day (`NegBinContacts`, mean and std). The GlobalSetting's contact method has no parameters on purpose: event contacts are set in `config/user_config.jl`.

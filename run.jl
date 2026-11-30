@@ -11,15 +11,14 @@ import Pkg
 Pkg.activate(@__DIR__)
 
 using MassGatherings
-using Distributions   # for transmission_dist in config/user_config.jl
 
 include("config/user_config.jl")
 
 # === Run ===
 n_simulations = 3
 run_validation = true
-# What each replicate draws for itself instead of sharing (the events
-# themselves are always shared): [], [:attendance], [:transmission] or both.
+# [:attendance]: each replicate draws who attends what for itself instead of
+# sharing one draw (the events themselves are always shared); [] to share.
 vary_per_replicate = []
 
 # Branching: each replicate runs n_futures times, identical up to day
@@ -35,17 +34,26 @@ compare_without_events = false
 # Sweep: the comparison once per value in sweep_values (nothing: no sweep).
 # `sweep` returns what changes for a value. Uncomment one of the two:
 sweep_values = nothing
+# false: only the runs with events, no run without events (faster, but no
+# extra infections: only what happens in the runs with events).
+sweep_compare = true
+# The folder of a stopped sweep to continue: its finished values are kept,
+# the rest run into it. E.g. joinpath(@__DIR__, "Results", "sweep_100sims_...");
+# nothing for a new sweep. Use the same settings and thread count.
+resume_sweep = nothing
 
 # 1. The festival's day (category 1, one draw).
-# sweep_values = [10, 20, 30, 40, 50, 60, 70]
+sweep_values = collect(20:1:80)
 sweep_label = "event day"
 sweep(day) = (; event_config = with_date(event_config, 1, day))
 
-# 2. The mean transmission probability (std 0.1). Changes the whole
-#    epidemic, so it needs twice the runs of sweep 1.
-# sweep_values = [0.2, 0.25, 0.3, 0.35, 0.4]
-# sweep_label = "mean transmission"
-# sweep(m) = (; transmission_dist = Gamma(gamma_params(m, 0.1)...))
+# 2. The events' transmission rate (global_rate in the TOML). Only the
+#    events change, so like sweep 1 the run without events runs once. Any
+#    other rate works the same way, e.g. (; municipality_rate = m), but
+#    changes the whole epidemic: twice the runs.
+# sweep_values = [0.1, 0.2, 0.3, 0.4]
+# sweep_label = "event transmission rate"
+# sweep(r) = (; rates = (; global_rate = r))
 
 # Population: nothing for a synthetic one (settings in `synthetic`), or a
 # .jld2 file, e.g. joinpath(@__DIR__, "data", "people_X.jld2"); see README.
@@ -56,7 +64,6 @@ synthetic = (; n = 100_000)
 settings_file = nothing
 
 scenario = (;
-    transmission_dist,
     configfile,
     population = population_file,
     synthetic,
@@ -74,7 +81,8 @@ scenario = (;
     run_info = (; population_file))
 
 results = if !isnothing(sweep_values)
-    run_sweep(event_config; scenario..., sweep, sweep_values, sweep_label)
+    run_sweep(event_config; scenario..., sweep, sweep_values, sweep_label,
+              compare = sweep_compare, resume = resume_sweep)
 elseif compare_without_events
     run_comparison(event_config; scenario...)
 else

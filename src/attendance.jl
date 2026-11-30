@@ -1,7 +1,7 @@
 # ===========================================================================
 # attendance.jl
 #
-# Prepares the population (event columns, transmission_prob) and assigns
+# Prepares the population (age groups, event columns) and assigns
 # people to events: core, loyalty and random fill for categories, overlap
 # and fill stage by stage for staged categories.
 # ===========================================================================
@@ -24,11 +24,10 @@ const EVENT_COLUMN_TYPES = [
 ]
 
 # All columns GEMS needs on its individuals (ind_extension in run_scenario).
-const GEMS_COLUMNS = [first.(EVENT_COLUMN_TYPES); :transmission_prob]
+const GEMS_COLUMNS = first.(EVENT_COLUMN_TYPES)
 
-# Adds to `people` (in place) age groups, the empty event columns and each
-# person's transmission_prob.
-function prepare_population(event_config::EventConfig, rng, people::DataFrame, transmission_dist)
+# Adds to `people` (in place) age groups and the empty event columns.
+function prepare_population(event_config::EventConfig, people::DataFrame)
 
     age_boundaries = event_config.age_boundaries
     age_groups = [age_group_label_from_idx(i, age_boundaries) for i in 1:(length(age_boundaries)+1)]
@@ -40,9 +39,6 @@ function prepare_population(event_config::EventConfig, rng, people::DataFrame, t
     for (col, T) in EVENT_COLUMN_TYPES
         people[!, col] = [T[] for _ in 1:nrow(people)]
     end
-
-    # clamped: e.g. a Gamma can exceed 1, a Normal go below 0
-    people.transmission_prob = Float64[clamp(rand(rng, transmission_dist), 0.0, 1.0) for _ in 1:nrow(people)]
 
     return people, age_groups, sex_levels
 end

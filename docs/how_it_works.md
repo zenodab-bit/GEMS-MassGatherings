@@ -31,11 +31,11 @@ The package is compiled once and cached; the first start after a change in `src/
 
 **1. Events** (`events.jl`): each category becomes events with a date and size; for staged categories, one per venue.
 
-**2. Population and attendance** (`attendance.jl`): the population passed in, or a synthetic one. Each person's `transmission_prob` is drawn once. People are assigned to events as in [Configuring events](events.md), and get these columns, which GEMS copies onto its individuals: `category_ids`, `draw_ids`, `section_ids`, `stage_ids`, `event_dates`, `mean_event_contacts`, `std_event_contacts`, `cross_section_mean_contacts`, `cross_section_std_contacts` (one entry per event attended), and `transmission_prob`.
+**2. Population and attendance** (`attendance.jl`): the population passed in, or a synthetic one. People are assigned to events as in [Configuring events](events.md), and get these columns, which GEMS copies onto its individuals: `category_ids`, `draw_ids`, `section_ids`, `stage_ids`, `event_dates`, `mean_event_contacts`, `std_event_contacts`, `cross_section_mean_contacts`, `cross_section_std_contacts` (one entry per event attended).
 
 **3. Contacts** (`contacts.jl`): an infectious attendee meets a number of different people in their section or venue (with its mean and std, capped at those present), plus cross-section contacts if set. People dead, severely ill or in hospital on the day don't attend. `daily_global_setting!` swaps each day's attendee list into the GlobalSetting (an empty one for the run without events), and stops with an error if the event columns didn't reach GEMS intact. Each further stage of a staged category gets its own pass at the end of the day; pass order doesn't matter, as people infected today only become infectious later.
 
-**4. Transmission** (`transmission.jl`): in every setting, a contact infects with the infecter's `transmission_prob`, unless the contact has recovered.
+**4. Transmission** (`transmission.jl`): a contact infects with its setting type's rate from the TOML (households by size, events `global_rate`), unless the contact has recovered.
 
 **5. GEMS runs** the replicates: as one batch, or one by one with per-replicate setups, branching, picked histories or staged categories.
 
