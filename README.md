@@ -7,7 +7,7 @@ Mass gathering events (festivals, concerts, sport, and staged events such as res
 1. Install Julia 1.12 or newer: https://julialang.org/downloads
 2. Get the code:
    ```
-   git clone -b multi-event-fixes https://github.com/zenodab-bit/GEMS-MassGatherings.git
+   git clone -b multi-event https://github.com/zenodab-bit/GEMS-MassGatherings.git
    cd GEMS-MassGatherings
    ```
 3. Install the exact package versions in `Manifest.toml` (don't run `Pkg.update()` afterwards):

@@ -45,9 +45,9 @@ Any other rate works the same way, e.g. `(; rates = (; municipality_rate = m))`.
 
 All values use the same seeds. If `sweep` only changes `event_config` and/or `global_rate`, the run without events is the same for every value and runs once: 7 values cost 8 runs instead of 14.
 
-Results go to `Results/sweep_<n>sims_<date and time>/`: a `value_<value>/` folder per value (its runs and comparison), the shared `without_events/`, and `sweep.txt`, `.csv` and `.png` with one row or point per value. `sweep.csv` is also rewritten after every value, so a stopped sweep keeps its table so far.
+Results go to `Results/sweep_<n>sims_<date and time>/`: a `values/` folder with one `value_<value>/` per value (its runs and comparison), the shared `without_events/`, and `sweep.txt`, `.csv` and `.png` with one row or point per value. `sweep.csv` is also rewritten after every value, so a stopped sweep keeps its table so far.
 
-**Only the runs with events**: `sweep_compare = false` skips the runs without events. Faster, but the sweep then doesn't measure the events' effect (extra infections): per value it reports infections at events, total infections (with a 95% interval), infections among attendees and others, and the peak height and day. Each value's per-replicate table is `value_<value>/run_summary.csv`.
+**Only the runs with events**: `sweep_compare = false` skips the runs without events. Faster, but the sweep then doesn't measure the events' effect (extra infections): per value it reports infections at events, total infections (with a 95% interval), infections among attendees and others, and the peak height and day. Each value's per-replicate table is `values/value_<value>/run_summary.csv`.
 
 **Stopping and resuming**: a stopped sweep (Ctrl+C, a closed terminal, a crash) keeps every finished value. To continue it, set
 

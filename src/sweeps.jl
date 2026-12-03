@@ -51,7 +51,7 @@ end
 # gems_seed = nothing takes the stopped sweep's.
 #
 # Results go to Results/<results_name> (default sweep_<n>sims_<date and
-# time>): value_<v>/ per value, the shared without_events/ with the
+# time>): values/value_<v>/ per value, the shared without_events/ with the
 # shortcut, and sweep.txt, .csv, .png (sweep.csv also after every value).
 # Returns (; summary, folder).
 function run_sweep(event_config::EventConfig;
@@ -101,7 +101,7 @@ function run_sweep(event_config::EventConfig;
     end
 
     # a value is finished once its per-replicate table is written (last)
-    value_folder(v) = joinpath(folder, "value_$v")
+    value_folder(v) = joinpath(folder, "values", "value_$v")
     table_file(v) = joinpath(value_folder(v), compare ? "comparison.csv" : "run_summary.csv")
     finished = [isfile(table_file(v)) for v in sweep_values]
     to_run = count(!, finished)
@@ -192,8 +192,10 @@ function check_resume(folder; gems_seed, n_simulations, compare, kwargs)
         error("The sweep in $folder ran with compare = $was_compare; resume it with the same.")
 
     # any finished run of it holds the settings
+    values_dir = joinpath(folder, "values")
+    value_dirs = isdir(values_dir) ? filter(d -> startswith(d, "value_"), readdir(values_dir)) : String[]
     candidates = [joinpath(folder, "without_events");
-                  [joinpath(folder, d, "with_events") for d in readdir(folder) if startswith(d, "value_")]]
+                  [joinpath(values_dir, d, "with_events") for d in value_dirs]]
     info_files = [joinpath(c, "run_info", "run_info.toml") for c in candidates]
     i = findfirst(isfile, info_files)
     isnothing(i) && error("Nothing to resume in $folder: no finished run in it.")
@@ -337,9 +339,9 @@ function write_sweep_summary(summary, sweep_label, compare, events_only, gems_se
             println(io, "\nExtra per event infection: above 1, the events cause more infections than happen " *
                         "at them (onward spread); below 1, some event infections would have happened later anyway.")
             println(io, "Peak day without events, for reference: $(join(unique(fmt.(summary.peak_day_without)), ", ")).")
-            println(io, "Each value's own results and comparison are in value_<value>/.")
+            println(io, "Each value's own results and comparison are in values/value_<value>/.")
         else
-            println(io, "\nEach value's own results are in value_<value>/ (per replicate: run_summary.csv).")
+            println(io, "\nEach value's own results are in values/value_<value>/ (per replicate: run_summary.csv).")
         end
     end
     println("\n", read(filename, String))
