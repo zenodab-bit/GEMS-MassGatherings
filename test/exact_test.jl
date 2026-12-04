@@ -253,12 +253,21 @@ end
 # therefore compared with each infection named by (day, infectee), which is
 # unique (nobody is infected twice on one day), its source pointing to that
 # name, and the rows in that order.
+#
+# Until 91896c0, people carried 9 event columns that GEMS copied onto its
+# individuals, so its infection logs repeat them for infecter (_a) and
+# infectee (_b). Attendance now lives in a register instead: those columns
+# are gone on purpose and left out of the comparison.
+const OLD_EVENT_COLUMNS = [string(c, s) for c in ("category_ids", "draw_ids", "section_ids", "stage_ids",
+    "event_dates", "mean_event_contacts", "std_event_contacts", "cross_section_mean_contacts",
+    "cross_section_std_contacts") for s in ("_a", "_b")]
+
 function canonical(x)
     x isa AbstractVector && return map(canonical, x)
     x isa AbstractDict && return Dict(k => canonical(v) for (k, v) in x)
     x isa DataFrame && hasproperty(x, :infection_id) && hasproperty(x, :source_infection_id) || return x
     name = Dict(i => (Int(t), Int(b)) for (i, t, b) in zip(x.infection_id, x.tick, x.id_b))
-    df = select(x, Not(:infection_id))
+    df = select(x, Not(["infection_id"; intersect(OLD_EVENT_COLUMNS, names(x))]))
     df.source_infection_id = [get(name, s, (-1, Int(s))) for s in x.source_infection_id]
     return sort!(df, [:tick, :id_b])
 end

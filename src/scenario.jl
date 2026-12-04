@@ -41,12 +41,6 @@ function with_population_for_gems(f, people, settings_file)
     file = tempname() * ".jld2"
     try
         JLD2.save(file, "data", people)
-        let saved = JLD2.load(file, "data")
-            for col in GEMS_COLUMNS
-                isequal(saved[!, col], people[!, col]) ||
-                    error("Column $col changed when writing the population to $file.")
-            end
-        end
         return f(file)
     finally
         rm(file; force=true)
@@ -199,19 +193,17 @@ function run_scenario(event_config::EventConfig;
     transmission_func = setting_rate_from_toml(configfile; overrides = rates)
 
     # A GEMS batch of n_runs replicates on `pop` (a table, or its file),
-    # whose event columns are in `people`.
-    make_batch(pop, n_runs, people) = Batch(
+    # with the register `attendees` (event id => rows of the table, whose
+    # ids are `ids`).
+    make_batch(pop, n_runs, attendees, ids) = Batch(
         n_runs = n_runs,
         configfile = configfile,
         population = pop,
         settingsfile = settings_file,
-        ind_extension = GEMS_COLUMNS,
         transmission_function = transmission_func,
         label = label,
         # GlobalSetting holds only each day's attendees (contacts.jl)
-        setup = let expected_attendances = sum(length, people.event_dates)
-            sim -> daily_global_setting!(sim, expected_attendances; events_on)
-        end
+        setup = sim -> daily_global_setting!(sim, events, attendees, ids; events_on)
     )
 
     # picked here, not by GEMS, so it can be saved with the results
@@ -237,7 +229,7 @@ function run_scenario(event_config::EventConfig;
         people, age_groups, sex_levels = prepare_population(event_config, base)
         attendees, core_groups = assign_events!(people, events, event_config, streams.assign)
         bd = with_population_for_gems(people, settings_file) do pop
-            BatchData(make_batch(pop, n_simulations, people); rd_style = "EssentialResultData", seed = gems_seed_used)
+            BatchData(make_batch(pop, n_simulations, attendees, people.id); rd_style = "EssentialResultData", seed = gems_seed_used)
         end
         setups = [(; attendees, core_groups)]
         append!(stage_passes, [Dict{Tuple{Int32,Int16},Int}() for _ in 1:n_simulations])
@@ -269,7 +261,7 @@ function run_scenario(event_config::EventConfig;
                     println("\n=== Replicate $h" * (n_futures > 1 ? ", future $f of $n_futures" : "") *
                             (isempty(vary) ? "" : ": its own $(join(string.(vary), " and "))") * " ===")
                     push!(setups, setup_h)
-                    b = make_batch(pop, 1, people_h)
+                    b = make_batch(pop, 1, setup_h.attendees, people_h.id)
                     sim = Simulation(; only(GEMS.simconfigs(b))..., seed = sim_seeds[h])
                     only(GEMS.simsetups(b))(sim)
                     isnothing(branch_day) || branch!(sim, branch_day, gems_seed_used, h, f)

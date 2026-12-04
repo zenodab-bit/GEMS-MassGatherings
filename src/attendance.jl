@@ -1,32 +1,16 @@
 # ===========================================================================
 # attendance.jl
 #
-# Prepares the population (age groups, event columns) and assigns
-# people to events: core, loyalty and random fill for categories, overlap
-# and fill stage by stage for staged categories.
+# Prepares the population (age groups) and assigns people to events: core,
+# loyalty and random fill for categories, overlap and fill stage by stage
+# for staged categories. Who attends what is kept in a register (event id =>
+# rows in `people`), never on the people: contacts.jl gives GEMS each day's
+# attendees from it.
 # ===========================================================================
 
 ## === Prepare Population ===
 
-# The per-person event columns (name => element type): created empty by
-# prepare_population, filled by assign_events!, copied by GEMS onto its
-# individuals for contacts.jl and transmission.jl.
-const EVENT_COLUMN_TYPES = [
-    :category_ids => Int32,
-    :draw_ids => Int32,
-    :section_ids => Int32,
-    :mean_event_contacts => Float64,
-    :event_dates => Int32,
-    :std_event_contacts => Float64,
-    :cross_section_mean_contacts => Float64,
-    :cross_section_std_contacts => Float64,
-    :stage_ids => Int32,   # stage of a staged category; 0 for a normal one
-]
-
-# All columns GEMS needs on its individuals (ind_extension in run_scenario).
-const GEMS_COLUMNS = first.(EVENT_COLUMN_TYPES)
-
-# Adds to `people` (in place) age groups and the empty event columns.
+# Adds age groups to `people` (in place).
 function prepare_population(event_config::EventConfig, people::DataFrame)
 
     age_boundaries = event_config.age_boundaries
@@ -35,10 +19,6 @@ function prepare_population(event_config::EventConfig, people::DataFrame)
 
     people.age_group = age_group_label.(people.age, Ref(age_boundaries))
     people.age_group = categorical(people.age_group; ordered=true, levels=age_groups)
-
-    for (col, T) in EVENT_COLUMN_TYPES
-        people[!, col] = [T[] for _ in 1:nrow(people)]
-    end
 
     return people, age_groups, sex_levels
 end
@@ -301,17 +281,6 @@ function assign_events!(people::DataFrame, events::Vector{Event}, event_config::
             end
 
             attendees[e.id] = selected[e.id]
-            for idx in selected[e.id]
-                push!(people.category_ids[idx], Int32(e.category_id))
-                push!(people.draw_ids[idx], Int32(e.draw_id))
-                push!(people.section_ids[idx], Int32(e.section_id))
-                push!(people.mean_event_contacts[idx], e.mean_contacts)
-                push!(people.std_event_contacts[idx], e.std_contacts)
-                push!(people.event_dates[idx], Int32(e.date))
-                push!(people.cross_section_mean_contacts[idx], e.cross_section_mean_contacts)
-                push!(people.cross_section_std_contacts[idx], e.cross_section_std_contacts)
-                push!(people.stage_ids[idx], Int32(0))
-            end
         end
 
         # staged categories, after every other category of the day
@@ -354,17 +323,6 @@ function fill_staged_draw!(attendees, people, category::StagedCategory, draw_eve
             pos += c
             c < e.n && @warn "Event $(e.id) on day $(e.date): only $c of $(e.n) places filled; " *
                               "not enough eligible people left that day."
-            for idx in attendees[e.id]
-                push!(people.category_ids[idx], Int32(e.category_id))
-                push!(people.draw_ids[idx], Int32(e.draw_id))
-                push!(people.section_ids[idx], Int32(e.section_id))
-                push!(people.mean_event_contacts[idx], e.mean_contacts)
-                push!(people.std_event_contacts[idx], e.std_contacts)
-                push!(people.event_dates[idx], Int32(e.date))
-                push!(people.cross_section_mean_contacts[idx], 0.0)
-                push!(people.cross_section_std_contacts[idx], 0.0)
-                push!(people.stage_ids[idx], Int32(s))
-            end
         end
         union!(in_draw, members)
         previous = members

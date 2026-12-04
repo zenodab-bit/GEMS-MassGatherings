@@ -62,15 +62,13 @@ function validate_assignment(people::DataFrame, events::Vector{Event}, event_con
     println("People attending multiple events:    $multi_assigned")
 
     # nobody attends two events on a day, except stages of one staged draw
-    n_double = count(1:nrow(people)) do i
-        ds = people.event_dates[i]
-        allunique(ds) && return false
-        any(unique(ds)) do d
-            ks = findall(==(d), ds)
-            length(ks) > 1 && !(all(k -> people.stage_ids[i][k] > 0, ks) && allunique(people.stage_ids[i][ks]) &&
-                                allequal(people.category_ids[i][ks]) && allequal(people.draw_ids[i][ks]))
-        end
+    on_day = Dict{Tuple{Int,Int},Vector{Event}}()   # (person, day) => their events that day
+    for e in events, idx in attendees[e.id]
+        push!(get!(() -> Event[], on_day, (idx, e.date)), e)
     end
+    n_double = length(unique(first(k) for (k, evs) in on_day
+        if length(evs) > 1 && !(all(e -> e.stage_id > 0, evs) && allunique(e.stage_id for e in evs) &&
+                                allequal(e.category_id for e in evs) && allequal(e.draw_id for e in evs))))
     println(n_double == 0 ? "✓ no same-day double bookings" :
                             "✗ $n_double people booked twice on the same day")
 

@@ -49,24 +49,27 @@ end
 
 # === Event Contact Sampling ===
 
-# rosters: attendees present by (category, draw, stage, section), built
-# once per day and pass. pass: the running pass (stage s in pass s, normal
-# events in 1). pass_infections: (person id, day) => pass, for passes > 1.
+# event_of: person id => the event they attend in the running day and pass,
+# set by daily_global_setting! with each day's list. rosters: attendees
+# present by section (one event) and by draw, built once per day and pass.
+# pass: the running pass (stage s in pass s, normal events in 1).
+# pass_infections: (person id, day) => pass, for passes > 1.
 @with_kw mutable struct EventContacts <: GEMS.ContactSamplingMethod
     cached_tick::Int16 = Int16(-1)
     cached_pass::Int = 0
     pass::Int = 1
-    rosters::Dict{NTuple{4,Int32},Vector{Individual}} = Dict{NTuple{4,Int32},Vector{Individual}}()
-    draw_rosters::Dict{NTuple{3,Int32},Vector{Individual}} = Dict{NTuple{3,Int32},Vector{Individual}}()
+    event_of::Dict{Int32,Event} = Dict{Int32,Event}()
+    rosters::Dict{NTuple{4,Int},Vector{Individual}} = Dict{NTuple{4,Int},Vector{Individual}}()
+    draw_rosters::Dict{NTuple{3,Int},Vector{Individual}} = Dict{NTuple{3,Int},Vector{Individual}}()
     pass_infections::Dict{Tuple{Int32,Int16},Int} = Dict{Tuple{Int32,Int16},Int}()
 end
 
-# The pass an attendance belongs to: stage s in pass s, normal events in 1.
+# The pass an event belongs to: stage s in pass s, normal events in 1.
 event_pass(stage_id) = max(Int(stage_id), 1)
 
-# Position of x's attendance on day `tick` in pass `pass`, or nothing.
-event_entry(x::Individual, tick::Int16, pass::Int) =
-    findfirst(k -> x.event_dates[k] == tick && event_pass(x.stage_ids[k]) == pass, eachindex(x.event_dates))
+# An event's section (one event) and its draw, as roster keys.
+section_key(e::Event) = (e.category_id, e.draw_id, e.stage_id, e.section_id)
+draw_key(e::Event) = (e.category_id, e.draw_id, e.stage_id)
 
 # Dead, severely ill or hospitalised people don't go to their events that
 # day: they neither infect nor take up contact slots (GEMS alone would
@@ -95,45 +98,39 @@ function GEMS.sample_contacts!(
         empty!(event_contacts.draw_rosters)
         n_absent = 0
         for x in present_individuals
-            isempty(x.event_dates) && continue
-            jdx = event_entry(x, tick, pass)
-            jdx === nothing && continue
+            e = get(event_contacts.event_of, GEMS.id(x), nothing)
+            e === nothing && continue
             if absent_from_events(x, tick)
                 n_absent += 1
                 continue
             end
-            section_key = (x.category_ids[jdx], x.draw_ids[jdx], x.stage_ids[jdx], x.section_ids[jdx])
-            draw_key = (x.category_ids[jdx], x.draw_ids[jdx], x.stage_ids[jdx])
-            push!(get!(() -> Individual[], event_contacts.rosters, section_key), x)
-            push!(get!(() -> Individual[], event_contacts.draw_rosters, draw_key), x)
+            push!(get!(() -> Individual[], event_contacts.rosters, section_key(e)), x)
+            push!(get!(() -> Individual[], event_contacts.draw_rosters, draw_key(e)), x)
         end
         event_contacts.cached_tick = tick
         event_contacts.cached_pass = pass
         n_absent > 0 && @debug "Day $tick, pass $pass: $n_absent assigned attendee(s) absent (dead, severe or hospitalised)"
     end
 
-    idx = event_entry(ego, tick, pass)
-    idx === nothing && return indivs
+    e = get(event_contacts.event_of, GEMS.id(ego), nothing)
+    e === nothing && return indivs
     absent_from_events(ego, tick) && return indivs
 
-    section_key = (ego.category_ids[idx], ego.draw_ids[idx], ego.stage_ids[idx], ego.section_ids[idx])
-    draw_key = (ego.category_ids[idx], ego.draw_ids[idx], ego.stage_ids[idx])
-
-    section_roster = get(event_contacts.rosters, section_key, nothing)
+    section_roster = get(event_contacts.rosters, section_key(e), nothing)
     same_section_others = section_roster === nothing ? Individual[] : filter(x -> x !== ego, section_roster)
 
-    n_within = min(sample_n_contacts(rng, ego.mean_event_contacts[idx], ego.std_event_contacts[idx]), length(same_section_others))
+    n_within = min(sample_n_contacts(rng, e.mean_contacts, e.std_contacts), length(same_section_others))
     if n_within > 0
         append!(indivs, sample(rng, same_section_others, n_within, replace=false))
     end
 
     # cross-section contacts at the category's rate (0 keeps sections apart)
-    if ego.cross_section_mean_contacts[idx] > 0
-        draw_roster = get(event_contacts.draw_rosters, draw_key, nothing)
+    if e.cross_section_mean_contacts > 0
+        draw_roster = get(event_contacts.draw_rosters, draw_key(e), nothing)
         if draw_roster !== nothing
             same_section_set = Set(section_roster === nothing ? Individual[] : section_roster)
             cross_others = filter(x -> x !== ego && x ∉ same_section_set, draw_roster)
-            n_cross = min(sample_n_contacts(rng, ego.cross_section_mean_contacts[idx], ego.cross_section_std_contacts[idx]), length(cross_others))
+            n_cross = min(sample_n_contacts(rng, e.cross_section_mean_contacts, e.cross_section_std_contacts), length(cross_others))
             if n_cross > 0
                 append!(indivs, sample(rng, cross_others, n_cross, replace=false))
             end
@@ -147,40 +144,62 @@ end
 # === GlobalSetting membership per day ===
 
 # The GlobalSetting gets only each day's attendees: same results, much less
-# work. Run once per simulation as the Batch's `setup`: builds a list per
-# (day, pass) and a stepmod that swaps in the next day's list at the end of
-# each day. The lists keep population order, which is what makes the
-# results identical to having everyone in the GlobalSetting. Errors if the
-# event columns didn't reach GEMS intact. events_on = false keeps it empty
-# (the run without events).
+# work. Run once per simulation as the Batch's `setup`, with the run's
+# register (`attendees`: event id => rows in the population table, whose
+# ids are `ids`): builds a list per (day, pass), with a lookup person id =>
+# event for EventContacts, and a stepmod that swaps in the next day's list
+# at the end of each day. The lists keep population order (the
+# GlobalSetting's order at setup), which is what makes the results
+# identical to having everyone in the GlobalSetting. Errors if an attendee
+# isn't in GEMS's population or is at two events of one day and pass.
+# events_on = false keeps it empty (the run without events).
 #
 # Stage s > 1 of a staged category runs as an extra pass in the stepmod,
 # with its infections recorded in pass_infections. Pass order doesn't
 # matter: people infected today only become infectious later. GEMS's
 # deactivate! does nothing for the GlobalSetting, so the extra passes
 # can't switch it off for the next day.
-function daily_global_setting!(sim, expected_attendances::Integer; events_on::Bool = true)
+function daily_global_setting!(sim, events::Vector{Event}, attendees::Dict{String,Vector{Int}},
+                               ids::AbstractVector; events_on::Bool = true)
     gs = settings(sim, GlobalSetting)[1]
     csm = gs.contact_sampling_method
 
-    by_day = Dict{Tuple{Int16,Int},Vector{Individual}}()   # (day, pass) => attendees
-    for ind in gs.individuals
-        for (d, s) in zip(ind.event_dates, ind.stage_ids)
-            push!(get!(() -> Individual[], by_day, (Int16(d), event_pass(s))), ind)
+    everyone = gs.individuals   # the whole population, in its order
+    position = Dict{Int32,Int}(GEMS.id(ind) => k for (k, ind) in enumerate(everyone))
+
+    by_day = Dict{Tuple{Int16,Int},Vector{Individual}}()      # (day, pass) => attendees
+    event_of = Dict{Tuple{Int16,Int},Dict{Int32,Event}}()     # (day, pass) => (person id => event)
+    for e in events
+        rows = attendees[e.id]
+        isempty(rows) && continue
+        key = (Int16(e.date), event_pass(e.stage_id))
+        list = get!(() -> Individual[], by_day, key)
+        lookup = get!(() -> Dict{Int32,Event}(), event_of, key)
+        for row in rows
+            pid = Int32(ids[row])
+            k = get(position, pid, 0)
+            k == 0 && error("Person $pid attends event $(e.id) but is not in GEMS's population.")
+            haskey(lookup, pid) &&
+                error("Person $pid is at events $(lookup[pid].id) and $(e.id), both on day $(e.date), pass $(key[2]).")
+            lookup[pid] = e
+            push!(list, everyone[k])
         end
     end
+    for list in values(by_day)
+        sort!(list, by = ind -> position[GEMS.id(ind)])
+    end
+
     nobody = Individual[]
+    no_events = Dict{Int32,Event}()
     last_pass = Dict{Int16,Int}()   # day => its number of passes
     for (d, p) in keys(by_day)
         last_pass[d] = max(get(last_pass, d, 1), p)
     end
 
-    found = sum(length, values(by_day); init=0)
-    found == expected_attendances ||
-        error("GEMS's individuals hold $found event attendances, expected $expected_attendances: " *
-              "the event columns did not reach GEMS intact.")
-
-    set_list!(t, p) = (gs.individuals = events_on ? get(by_day, (t, p), nobody) : nobody)
+    function set_list!(t, p)
+        gs.individuals = events_on ? get(by_day, (t, p), nobody) : nobody
+        csm.event_of = events_on ? get(event_of, (t, p), no_events) : no_events
+    end
 
     # the passes after GEMS's own, on day t
     function extra_passes!(s, t)
