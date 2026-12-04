@@ -13,6 +13,10 @@
 #   julia test/exact_test.jl check <folder> [case ...]   (compares the last
 #     compare run's folders again, without rerunning)
 #
+# --daily (with compare or check, anywhere after the mode) runs every case
+# with assignment = :daily: attendees picked each evening during the run
+# instead of all at setup. It must give the same results as the reference.
+#
 # Cases (default: all four):
 #   synthetic  - test.jl's config (staged categories, so replicates run one
 #                by one): a comparison with and without events, and a sweep
@@ -32,7 +36,8 @@
 # compare reruns the cases into <folder>_compare/<case>/ and compares every
 # file the runs wrote (CSV, text and JLD2: attendance, infection logs, stage
 # passes), except plots and run_info/. Differences go to the screen and
-# <folder>_compare/report.txt; the exit code is 1 if there are any.
+# <folder>_compare/report.txt; the exit code is 1 if there are any. With
+# --daily the folder is <folder>_compare_daily.
 # ===========================================================================
 
 ENV["GKSwstype"] = "100"   # headless plotting; must be set before Plots loads
@@ -50,12 +55,17 @@ const ALL_CASES = ["synthetic", "batch", "branching", "saalekreis"]
 
 ## === Arguments and checks ===
 
-usage() = error("Usage: julia -t 8 test/exact_test.jl save|compare|check <folder> [case ...]; cases: $(join(ALL_CASES, ", ")).")
-length(ARGS) >= 2 && ARGS[1] in ("save", "compare", "check") || usage()
-const MODE = ARGS[1]
-const FOLDER = normpath(abspath(ARGS[2]))
-const CASES = length(ARGS) > 2 ? ARGS[3:end] : ALL_CASES
+usage() = error("Usage: julia -t 8 test/exact_test.jl save|compare|check <folder> [case ...] [--daily]; cases: $(join(ALL_CASES, ", ")).")
+const DAILY = "--daily" in ARGS
+const ARGS_ = filter(!=("--daily"), ARGS)
+length(ARGS_) >= 2 && ARGS_[1] in ("save", "compare", "check") || usage()
+const MODE = ARGS_[1]
+const FOLDER = normpath(abspath(ARGS_[2]))
+const CASES = length(ARGS_) > 2 ? ARGS_[3:end] : ALL_CASES
 all(in(ALL_CASES), CASES) || usage()
+DAILY && MODE == "save" && error("--daily is for compare and check: references come from the default mode.")
+# passed to every run; left out by default, so older commits can still save references
+const ASSIGNMENT = DAILY ? (; assignment = :daily) : (;)
 
 git(args...) = readchomp(`git -C $REPO $([args...])`)
 const COMMIT = git("rev-parse", "HEAD")
@@ -183,18 +193,18 @@ function run_case(case, results_dir)
     if case == "synthetic"
         event_config = synthetic_event_config()
         scenario = synthetic_scenario(results_dir)
-        c = run_comparison(event_config; scenario..., results_name = "comparison")
+        c = run_comparison(event_config; scenario..., ASSIGNMENT..., results_name = "comparison")
         save_raw(c.with)
         save_raw(c.without)
-        run_sweep(event_config; scenario..., vary_per_replicate = [:attendance],
+        run_sweep(event_config; scenario..., ASSIGNMENT..., vary_per_replicate = [:attendance],
                   sweep_label = "football window start",
                   sweep = start -> (; event_config = with_date_range(event_config, 4, (start, start + 10))),
                   sweep_values = [10, 30], results_name = "sweep")
     elseif case == "batch"
-        save_raw(run_scenario(synthetic_event_config(staged = false); synthetic_scenario(results_dir)...,
+        save_raw(run_scenario(synthetic_event_config(staged = false); synthetic_scenario(results_dir)..., ASSIGNMENT...,
                               results_name = "batch"))
     elseif case == "branching"
-        save_raw(run_scenario(synthetic_event_config(); synthetic_scenario(results_dir)...,
+        save_raw(run_scenario(synthetic_event_config(); synthetic_scenario(results_dir)..., ASSIGNMENT...,
                               histories = [2], branch_day = 20, n_futures = 2, results_name = "branching"))
     elseif case == "saalekreis"
         event_config, configfile = frozen_user_config()
@@ -207,6 +217,7 @@ function run_case(case, results_dir)
             run_validation = true,
             label = "Exact test",
             results_dir,
+            ASSIGNMENT...,
             results_name = "saalekreis"))
     end
 end
@@ -324,7 +335,7 @@ if MODE == "save"
     end
     println("\nSaved references for $(join(CASES, ", ")) in $FOLDER (commit $COMMIT).")
 else
-    out = FOLDER * "_compare"
+    out = FOLDER * (DAILY ? "_compare_daily" : "_compare")
     report = String[]
     n_failed = 0
     for case in CASES
@@ -340,7 +351,7 @@ else
     end
     text = "Exact test against $FOLDER\nreference: commit $(meta["commit"]); this code: commit $COMMIT" *
            (isempty(CODE_CHANGES) ? "" : " with uncommitted changes") *
-           "; $(ENV_INFO["threads"]) thread(s)\n\n" * join(report, "\n") * "\n"
+           "; $(ENV_INFO["threads"]) thread(s); assignment " * (DAILY ? ":daily" : "default") * "\n\n" * join(report, "\n") * "\n"
     mkpath(out)
     write(joinpath(out, "report.txt"), text)
     println("\n", text)

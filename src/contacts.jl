@@ -146,13 +146,17 @@ end
 # The GlobalSetting gets only each day's attendees: same results, much less
 # work. Run once per simulation as the Batch's `setup`, with the run's
 # register (`attendees`: event id => rows in the population table, whose
-# ids are `ids`): builds a list per (day, pass), with a lookup person id =>
-# event for EventContacts, and a stepmod that swaps in the next day's list
-# at the end of each day. The lists keep population order (the
-# GlobalSetting's order at setup), which is what makes the results
-# identical to having everyone in the GlobalSetting. Errors if an attendee
-# isn't in GEMS's population or is at two events of one day and pass.
-# events_on = false keeps it empty (the run without events).
+# ids are `ids`). Each day's lists, one per pass, are built from the
+# register when the day comes, with a lookup person id => event for
+# EventContacts; a stepmod swaps in the next day's list at the end of each
+# day. Before building day t's lists it calls fill_through!(t), which may
+# fill the register up to day t (the evening fill); by default the register
+# is already full. The lists keep population order (the GlobalSetting's
+# order at setup), which is what makes the results identical to having
+# everyone in the GlobalSetting. Errors if an attendee isn't in GEMS's
+# population or is at two events of one day and pass. events_on = false
+# keeps the GlobalSetting empty (the run without events), but the register
+# is still filled.
 #
 # Stage s > 1 of a staged category runs as an extra pass in the stepmod,
 # with its infections recorded in pass_infections. Pass order doesn't
@@ -160,42 +164,50 @@ end
 # deactivate! does nothing for the GlobalSetting, so the extra passes
 # can't switch it off for the next day.
 function daily_global_setting!(sim, events::Vector{Event}, attendees::Dict{String,Vector{Int}},
-                               ids::AbstractVector; events_on::Bool = true)
+                               ids::AbstractVector; fill_through! = day -> nothing,
+                               events_on::Bool = true)
     gs = settings(sim, GlobalSetting)[1]
     csm = gs.contact_sampling_method
 
     everyone = gs.individuals   # the whole population, in its order
     position = Dict{Int32,Int}(GEMS.id(ind) => k for (k, ind) in enumerate(everyone))
 
+    events_on_day = Dict{Int16,Vector{Event}}()
+    for e in events
+        push!(get!(() -> Event[], events_on_day, Int16(e.date)), e)
+    end
+
     by_day = Dict{Tuple{Int16,Int},Vector{Individual}}()      # (day, pass) => attendees
     event_of = Dict{Tuple{Int16,Int},Dict{Int32,Event}}()     # (day, pass) => (person id => event)
-    for e in events
-        rows = attendees[e.id]
-        isempty(rows) && continue
-        key = (Int16(e.date), event_pass(e.stage_id))
-        list = get!(() -> Individual[], by_day, key)
-        lookup = get!(() -> Dict{Int32,Event}(), event_of, key)
-        for row in rows
-            pid = Int32(ids[row])
-            k = get(position, pid, 0)
-            k == 0 && error("Person $pid attends event $(e.id) but is not in GEMS's population.")
-            haskey(lookup, pid) &&
-                error("Person $pid is at events $(lookup[pid].id) and $(e.id), both on day $(e.date), pass $(key[2]).")
-            lookup[pid] = e
-            push!(list, everyone[k])
+    last_pass = Dict{Int16,Int}()                             # day => its number of passes
+
+    # day t's lists, from the register (filled up to day t first)
+    function build_day!(t)
+        fill_through!(t)
+        for e in get(events_on_day, t, Event[])
+            rows = attendees[e.id]
+            isempty(rows) && continue
+            key = (t, event_pass(e.stage_id))
+            list = get!(() -> Individual[], by_day, key)
+            lookup = get!(() -> Dict{Int32,Event}(), event_of, key)
+            for row in rows
+                pid = Int32(ids[row])
+                k = get(position, pid, 0)
+                k == 0 && error("Person $pid attends event $(e.id) but is not in GEMS's population.")
+                haskey(lookup, pid) &&
+                    error("Person $pid is at events $(lookup[pid].id) and $(e.id), both on day $(e.date), pass $(key[2]).")
+                lookup[pid] = e
+                push!(list, everyone[k])
+            end
+            last_pass[t] = max(get(last_pass, t, 1), key[2])
         end
-    end
-    for list in values(by_day)
-        sort!(list, by = ind -> position[GEMS.id(ind)])
+        for ((d, _), list) in by_day
+            d == t && sort!(list, by = ind -> position[GEMS.id(ind)])
+        end
     end
 
     nobody = Individual[]
     no_events = Dict{Int32,Event}()
-    last_pass = Dict{Int16,Int}()   # day => its number of passes
-    for (d, p) in keys(by_day)
-        last_pass[d] = max(get(last_pass, d, 1), p)
-    end
-
     function set_list!(t, p)
         gs.individuals = events_on ? get(by_day, (t, p), nobody) : nobody
         csm.event_of = events_on ? get(event_of, (t, p), no_events) : no_events
@@ -216,9 +228,18 @@ function daily_global_setting!(sim, events::Vector{Event}, attendees::Dict{Strin
         csm.pass = 1
     end
 
-    set_list!(tick(sim), 1)                # first day
+    # the evening: today's extra passes, then tomorrow's lists
+    function next_day!(s)
+        t = tick(s)
+        extra_passes!(s, t)
+        build_day!(t + Int16(1))
+        set_list!(t + Int16(1), 1)
+    end
+
+    build_day!(tick(sim))                  # first day
+    set_list!(tick(sim), 1)
     previous = sim.stepmod                 # keep any stepmod already set
-    sim.stepmod = s -> (previous(s); extra_passes!(s, tick(s)); set_list!(tick(s) + Int16(1), 1))
+    sim.stepmod = s -> (previous(s); next_day!(s))
     return sim
 end
 

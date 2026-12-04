@@ -112,6 +112,10 @@ end
 #   histories         - replicates to run, e.g. [7], exactly as in a full
 #                       run; nothing for 1:n_simulations
 #   branch_day, n_futures - see branch!; branch_day = nothing: no branching
+#   assignment        - when attendees are picked: :setup (every event before
+#                       the run), :daily (each date on the evening before it,
+#                       inside the run) or :auto (:setup, as long as no
+#                       attendance rule exists). Both pick the same people.
 #   results_dir, results_name - default Results/run_<n>sims_<date and time>
 #   run_info_files, run_info - copied to / written in run_info/
 #
@@ -135,6 +139,7 @@ function run_scenario(event_config::EventConfig;
                       branch_day = nothing,
                       n_futures::Integer = 1,
                       histories = nothing,
+                      assignment::Symbol = :auto,
                       label::AbstractString = "MultiEvent simulation",
                       results_dir::AbstractString = default_results_dir(),
                       results_name = nothing,
@@ -183,6 +188,12 @@ function run_scenario(event_config::EventConfig;
         error("n_futures = $n_futures needs a branch_day: the day from which the futures differ.")
     isnothing(branch_day) || (branch_day isa Integer && 0 <= branch_day <= last_day) ||
         error("branch_day must be nothing or a day from 0 to $last_day (the last simulated day), got $(repr(branch_day)).")
+    # The one place that decides the assignment mode: nothing else branches
+    # on it, so either mode can be dropped later. :daily runs one by one.
+    assignment in (:auto, :setup, :daily) ||
+        error("assignment must be :auto, :setup or :daily, got $(repr(assignment)).")
+    mode = assignment == :auto ? :setup : assignment
+
     history_list = isnothing(histories) ? collect(1:n_simulations) : collect(Int, histories)
     # one entry per GEMS run, in run order
     run_labels = [(history = h, future = f) for h in history_list for f in 1:n_futures]
@@ -194,8 +205,9 @@ function run_scenario(event_config::EventConfig;
 
     # A GEMS batch of n_runs replicates on `pop` (a table, or its file),
     # with the register `attendees` (event id => rows of the table, whose
-    # ids are `ids`).
-    make_batch(pop, n_runs, attendees, ids) = Batch(
+    # ids are `ids`), filled up to day d by fill_through!(d) when the run
+    # reaches the evening before d.
+    make_batch(pop, n_runs, attendees, ids; fill_through! = day -> nothing) = Batch(
         n_runs = n_runs,
         configfile = configfile,
         population = pop,
@@ -203,7 +215,7 @@ function run_scenario(event_config::EventConfig;
         transmission_function = transmission_func,
         label = label,
         # GlobalSetting holds only each day's attendees (contacts.jl)
-        setup = sim -> daily_global_setting!(sim, events, attendees, ids; events_on)
+        setup = sim -> daily_global_setting!(sim, events, attendees, ids; fill_through!, events_on)
     )
 
     # picked here, not by GEMS, so it can be saved with the results
@@ -222,11 +234,15 @@ function run_scenario(event_config::EventConfig;
     base = isnothing(population) ? synthetic_population(synthetic, setup_seed) :
            population isa AbstractString ? load_population(population) : copy(population)
 
+    people, _, _ = prepare_population(event_config, base)
+    # each run's assignment stream: shared (from its start) or the replicate's own
+    assign_rng(h) = :attendance in vary ? replicate_stream(setup_seed, :attendance, h) :
+                                          setup_streams(setup_seed).assign
+
     # per run: (person id, day) => stage, for infections in staged categories' extra passes
     stage_passes = Dict{Tuple{Int32,Int16},Int}[]
-    if isempty(vary) && !labelled && !staged
+    if mode == :setup && isempty(vary) && !labelled && !staged
         # one setup shared by every replicate: one GEMS batch
-        people, age_groups, sex_levels = prepare_population(event_config, base)
         attendees, core_groups = assign_events!(people, events, event_config, streams.assign)
         bd = with_population_for_gems(people, settings_file) do pop
             BatchData(make_batch(pop, n_simulations, attendees, people.id); rd_style = "EssentialResultData", seed = gems_seed_used)
@@ -239,40 +255,29 @@ function run_scenario(event_config::EventConfig;
         sim_seeds = let rng = Xoshiro(gems_seed_used)
             [GEMS.gems_rand(rng, 0:typemax(Int64)) for _ in 1:maximum(history_list)]
         end
-        # history h's setup: shared, or its own (vary_per_replicate)
-        function make_setup(h)
-            fresh = setup_streams(setup_seed)   # from their start, as for shared setups
-            assign_rng = :attendance in vary ? replicate_stream(setup_seed, :attendance, h) : fresh.assign
-            people_h, _, _ = prepare_population(event_config, copy(base))
-            attendees_h, core_groups_h = assign_events!(people_h, events, event_config, assign_rng)
-            return people_h, (; attendees = attendees_h, core_groups = core_groups_h)
-        end
-        shared = isempty(vary) ? make_setup(1) : nothing
         processor = GEMS.BatchProcessor(; keep_rundata = true, master_seed = gems_seed_used)
         setups = []
-        people = nothing
-        for h in history_list
-            people_h, setup_h = isnothing(shared) ? make_setup(h) : shared
-            # the first history's table is kept for saving and validation (same ids in all)
-            isnothing(people) && (people = people_h)
-
-            with_population_for_gems(people_h, settings_file) do pop
-                for f in 1:n_futures
-                    println("\n=== Replicate $h" * (n_futures > 1 ? ", future $f of $n_futures" : "") *
-                            (isempty(vary) ? "" : ": its own $(join(string.(vary), " and "))") * " ===")
-                    push!(setups, setup_h)
-                    b = make_batch(pop, 1, setup_h.attendees, people_h.id)
-                    sim = Simulation(; only(GEMS.simconfigs(b))..., seed = sim_seeds[h])
-                    only(GEMS.simsetups(b))(sim)
-                    isnothing(branch_day) || branch!(sim, branch_day, gems_seed_used, h, f)
-                    run!(sim)
-                    push!(stage_passes, copy(settings(sim, GlobalSetting)[1].contact_sampling_method.pass_infections))
-                    GEMS.accumulate!(processor, PostProcessor(sim); rd_style = "EssentialResultData")
-                end
+        with_population_for_gems(people, settings_file) do pop
+            for h in history_list, f in 1:n_futures
+                println("\n=== Replicate $h" * (n_futures > 1 ? ", future $f of $n_futures" : "") *
+                        (isempty(vary) ? "" : ": its own $(join(string.(vary), " and "))") * " ===")
+                # every run starts its own assignment from its stream's start:
+                # :setup fills it now, :daily each evening (daily_global_setting!)
+                a = start_assignment(people, events, event_config, assign_rng(h))
+                mode == :setup && assign_through!(a, typemax(Int))
+                b = make_batch(pop, 1, a.attendees, people.id; fill_through! = day -> assign_through!(a, day))
+                sim = Simulation(; only(GEMS.simconfigs(b))..., seed = sim_seeds[h])
+                only(GEMS.simsetups(b))(sim)
+                isnothing(branch_day) || branch!(sim, branch_day, gems_seed_used, h, f)
+                run!(sim)
+                assign_through!(a, typemax(Int))   # events after the last simulated day
+                push!(setups, (; attendees = a.attendees, core_groups = a.core_groups))
+                push!(stage_passes, copy(settings(sim, GlobalSetting)[1].contact_sampling_method.pass_infections))
+                GEMS.accumulate!(processor, PostProcessor(sim); rd_style = "EssentialResultData")
             end
         end
         bd = BatchData(processor; style = "DefaultBatchData")
-        isempty(vary) && (setups = [shared[2]])   # one setup for all runs
+        allequal(setups) && (setups = [setups[1]])   # one setup for all runs
         attendees, core_groups = setups[1].attendees, setups[1].core_groups
     end
     # replicate r's setup (the same one for all when nothing varies)
@@ -298,6 +303,7 @@ function run_scenario(event_config::EventConfig;
         population = isnothing(population) ? "synthetic $(synthetic)" :
                      population isa AbstractString ? population : "a table passed in",
         vary_per_replicate = string.(vary), branch_day, n_futures, histories,
+        assignment = string(mode),
         rates = isempty(rates) ? "as in the TOML" : Dict(string(k) => v for (k, v) in pairs(rates)),
         run_info...,
         setup_seed, gems_seed = gems_seed_used)

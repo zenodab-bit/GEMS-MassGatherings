@@ -110,22 +110,63 @@ function split_into!(dest::Dict{String,Vector{Int}}, evs, members, counts)
     return dest
 end
 
-# Assigns people to every event; returns attendees (event id => rows) and
-# core_groups (category id => rows). Phase 1 picks each core group once.
-# Phase 2 goes date by date in calendar order (the loyal pools depend on
-# it), in three rounds over all of a date's events: cores, loyalty, random
-# fill. So on a shared date the stronger claim wins, whatever the category
-# id. Staged categories come last. Nobody attends two events on a day.
-function assign_events!(people::DataFrame, events::Vector{Event}, event_config::EventConfig, rng)
-    loyal_pools = Dict{Int,Set{Int}}()
-    core_groups = Dict{Int,Vector{Int}}()
-    all_core_members = Set{Int}()
-    attendees = Dict{String,Vector{Int}}()
-    base_candidates_by_category = Dict{Int,Vector{Int}}()
+# Who attends what, in two phases. Phase 1 (start_assignment) picks each
+# core group once. Phase 2 (assign_day!) fills the events of one date; the
+# dates go in calendar order (the loyal pools depend on it), each in three
+# rounds over all of the date's events: cores, loyalty, random fill. So on a
+# shared date the stronger claim wins, whatever the category id. Staged
+# categories come last. Nobody attends two events on a day.
+#
+# Both phases draw from one stream (rng), in this order: core groups, then
+# date by date. Filling every date at setup (assign_events!) or each date on
+# the evening before it (run_scenario's assignment = :daily) draws the same
+# numbers in the same order, so it picks the same people.
 
-    categories_by_id = Dict(c.id => c for c in event_config.categories)
-    home_section = Dict{Int,Int}()              # core member => section_id (:section mode only)
-    last_section = Dict{Int,Dict{Int,Int}}()    # category_id => (person => section last attended)
+# The assignment of one run: its register (attendees: event id => rows in
+# `people`), core groups (category id => rows), and what phase 2 carries
+# from date to date. next: index in `dates` of the next date to fill.
+mutable struct Assignment
+    people::DataFrame
+    events::Vector{Event}
+    event_config::EventConfig
+    rng::AbstractRNG
+    categories_by_id::Dict{Int,AbstractCategory}
+    attendees::Dict{String,Vector{Int}}
+    core_groups::Dict{Int,Vector{Int}}
+    base_candidates_by_category::Dict{Int,Vector{Int}}
+    loyal_pools::Dict{Int,Set{Int}}
+    home_section::Dict{Int,Int}               # core member => section_id (:section mode only)
+    last_section::Dict{Int,Dict{Int,Int}}     # category_id => (person => section last attended)
+    dates::Vector{Int}
+    next::Int
+end
+
+# Every event filled at once: returns attendees (event id => rows) and
+# core_groups (category id => rows).
+function assign_events!(people::DataFrame, events::Vector{Event}, event_config::EventConfig, rng)
+    a = start_assignment(people, events, event_config, rng)
+    assign_through!(a, typemax(Int))
+    return a.attendees, a.core_groups
+end
+
+# Fills, in calendar order, every date up to `day` not filled yet.
+function assign_through!(a::Assignment, day::Integer)
+    while a.next <= length(a.dates) && a.dates[a.next] <= day
+        assign_day!(a, a.dates[a.next])
+        a.next += 1
+    end
+    return a
+end
+
+# Phase 1, and an Assignment ready for phase 2.
+function start_assignment(people::DataFrame, events::Vector{Event}, event_config::EventConfig, rng)
+    categories_by_id = Dict{Int,AbstractCategory}(c.id => c for c in event_config.categories)
+    a = Assignment(people, events, event_config, rng, categories_by_id,
+        Dict{String,Vector{Int}}(), Dict{Int,Vector{Int}}(), Dict{Int,Vector{Int}}(),
+        Dict{Int,Set{Int}}(), Dict{Int,Int}(), Dict{Int,Dict{Int,Int}}(),
+        sort!(unique(e.date for e in events)), 1)
+    (; core_groups, base_candidates_by_category, home_section) = a
+    all_core_members = Set{Int}()
 
     # --- PHASE 1: each category's core group ---
     for category in event_config.categories
@@ -180,118 +221,121 @@ function assign_events!(people::DataFrame, events::Vector{Event}, event_config::
             end
         end
     end
+    return a
+end
 
-    # --- PHASE 2: date by date, three rounds per date ---
-    for date in sort!(unique(e.date for e in events))
-        # normal categories' events (staged ones after them, below)
-        day_events = sort(filter(e -> e.date == date && e.stage_id == 0, events),
-            by=e -> (e.category_id, e.draw_id, e.section_id))
-        # one draw per category per date: (category, its section events)
-        day_draws = [(categories_by_id[cid], filter(e -> e.category_id == cid, day_events))
-                     for cid in unique(e.category_id for e in day_events)]
+# --- PHASE 2: one date, three rounds ---
+function assign_day!(a::Assignment, date::Integer)
+    (; people, events, event_config, rng, categories_by_id, attendees, core_groups,
+       base_candidates_by_category, loyal_pools, home_section, last_section) = a
+    # normal categories' events (staged ones after them, below)
+    day_events = sort(filter(e -> e.date == date && e.stage_id == 0, events),
+        by=e -> (e.category_id, e.draw_id, e.section_id))
+    # one draw per category per date: (category, its section events)
+    day_draws = [(categories_by_id[cid], filter(e -> e.category_id == cid, day_events))
+                 for cid in unique(e.category_id for e in day_events)]
 
-        booked_today = Set{Int}()
-        selected = Dict(e.id => Int[] for e in day_events)
-        loyalty_selected = Dict(e.id => Int[] for e in day_events)
-        random_selected = Dict(e.id => Int[] for e in day_events)
+    booked_today = Set{Int}()
+    selected = Dict(e.id => Int[] for e in day_events)
+    loyalty_selected = Dict(e.id => Int[] for e in day_events)
+    random_selected = Dict(e.id => Int[] for e in day_events)
 
-        # Round 1: core
-        for (category, secs) in day_draws
-            core = filter(idx -> idx ∉ booked_today, get(core_groups, category.id, Int[]))
-            isempty(core) && continue
-            if length(secs) == 1
-                append!(selected[secs[1].id], core)
-            elseif category.section_mode == :section
-                sec_event = Dict(e.section_id => e for e in secs)
-                for idx in core
-                    push!(selected[sec_event[home_section[idx]].id], idx)
-                end
-            else  # :event
-                members = shuffle(rng, core)
-                counts = proportional_counts(length(members), [e.n for e in secs])
-                split_into!(selected, secs, members, counts)
+    # Round 1: core
+    for (category, secs) in day_draws
+        core = filter(idx -> idx ∉ booked_today, get(core_groups, category.id, Int[]))
+        isempty(core) && continue
+        if length(secs) == 1
+            append!(selected[secs[1].id], core)
+        elseif category.section_mode == :section
+            sec_event = Dict(e.section_id => e for e in secs)
+            for idx in core
+                push!(selected[sec_event[home_section[idx]].id], idx)
             end
-            union!(booked_today, core)
+        else  # :event
+            members = shuffle(rng, core)
+            counts = proportional_counts(length(members), [e.n for e in secs])
+            split_into!(selected, secs, members, counts)
+        end
+        union!(booked_today, core)
+    end
+
+    # Round 2: loyalty (quota per section = loyalty × spots left after core)
+    for (category, secs) in day_draws
+        (category.loyalty > 0.0 && haskey(loyal_pools, category.id)) || continue
+        quotas = Int[]
+        for e in secs
+            spots = max(0, e.n - length(selected[e.id]))
+            push!(quotas, min(round(Int, category.loyalty * spots), spots))
+        end
+        eligible = [idx for idx in loyal_pools[category.id] if idx ∉ booked_today]
+
+        if category.section_mode == :section && length(secs) > 1
+            last_sec = get!(() -> Dict{Int,Int}(), last_section, category.id)
+            # first back to their last section
+            taken = Set{Int}()
+            for (k, e) in enumerate(secs)
+                own = [idx for idx in eligible if get(last_sec, idx, 0) == e.section_id]
+                picked = weighted_draw(rng, people, own, quotas[k], category, event_config)
+                append!(loyalty_selected[e.id], picked)
+                union!(taken, picked)
+            end
+            # then open spots to those whose own section was full
+            rest = [idx for idx in eligible if idx ∉ taken]
+            for (k, e) in enumerate(secs)
+                gap = quotas[k] - length(loyalty_selected[e.id])
+                picked = weighted_draw(rng, people, rest, gap, category, event_config)
+                append!(loyalty_selected[e.id], picked)
+                picked_set = Set(picked)
+                filter!(idx -> idx ∉ picked_set, rest)
+            end
+        else
+            # one draw for the whole event, shuffled, split by quota
+            picked = weighted_draw(rng, people, eligible, sum(quotas), category, event_config)
+            if length(secs) > 1
+                picked = shuffle(rng, picked)
+            end
+            split_into!(loyalty_selected, secs, picked, proportional_counts(length(picked), quotas))
         end
 
-        # Round 2: loyalty (quota per section = loyalty × spots left after core)
-        for (category, secs) in day_draws
-            (category.loyalty > 0.0 && haskey(loyal_pools, category.id)) || continue
-            quotas = Int[]
-            for e in secs
-                spots = max(0, e.n - length(selected[e.id]))
-                push!(quotas, min(round(Int, category.loyalty * spots), spots))
-            end
-            eligible = [idx for idx in loyal_pools[category.id] if idx ∉ booked_today]
-
-            if category.section_mode == :section && length(secs) > 1
-                last_sec = get!(() -> Dict{Int,Int}(), last_section, category.id)
-                # first back to their last section
-                taken = Set{Int}()
-                for (k, e) in enumerate(secs)
-                    own = [idx for idx in eligible if get(last_sec, idx, 0) == e.section_id]
-                    picked = weighted_draw(rng, people, own, quotas[k], category, event_config)
-                    append!(loyalty_selected[e.id], picked)
-                    union!(taken, picked)
-                end
-                # then open spots to those whose own section was full
-                rest = [idx for idx in eligible if idx ∉ taken]
-                for (k, e) in enumerate(secs)
-                    gap = quotas[k] - length(loyalty_selected[e.id])
-                    picked = weighted_draw(rng, people, rest, gap, category, event_config)
-                    append!(loyalty_selected[e.id], picked)
-                    picked_set = Set(picked)
-                    filter!(idx -> idx ∉ picked_set, rest)
-                end
-            else
-                # one draw for the whole event, shuffled, split by quota
-                picked = weighted_draw(rng, people, eligible, sum(quotas), category, event_config)
-                if length(secs) > 1
-                    picked = shuffle(rng, picked)
-                end
-                split_into!(loyalty_selected, secs, picked, proportional_counts(length(picked), quotas))
-            end
-
-            for e in secs
-                append!(selected[e.id], loyalty_selected[e.id])
-                union!(booked_today, loyalty_selected[e.id])
-            end
-        end
-
-        # Round 3: random fill
-        for e in day_events
-            category = categories_by_id[e.category_id]
-            pool = filter(idx -> idx ∉ booked_today, base_candidates_by_category[e.category_id])
-            picked = weighted_draw(rng, people, pool, e.n - length(selected[e.id]), category, event_config)
-            random_selected[e.id] = picked
-            append!(selected[e.id], picked)
-            union!(booked_today, picked)
-            length(selected[e.id]) < e.n &&
-                @warn "Event $(e.id) on day $(e.date): only $(length(selected[e.id])) of $(e.n) places filled; " *
-                      "not enough eligible people left that day."
-        end
-
-        # record attendance; loyalty and random attendees join the loyal pool
-        for e in day_events
-            pool = get!(() -> Set{Int}(), loyal_pools, e.category_id)
-            last_sec = get!(() -> Dict{Int,Int}(), last_section, e.category_id)
-            for idx in Iterators.flatten((loyalty_selected[e.id], random_selected[e.id]))
-                push!(pool, idx)
-                last_sec[idx] = e.section_id
-            end
-
-            attendees[e.id] = selected[e.id]
-        end
-
-        # staged categories, after every other category of the day
-        staged_today = sort(filter(e -> e.date == date && e.stage_id > 0, events),
-            by=e -> (e.category_id, e.stage_id, e.section_id))
-        for cid in unique(e.category_id for e in staged_today)
-            fill_staged_draw!(attendees, people, categories_by_id[cid],
-                filter(e -> e.category_id == cid, staged_today), booked_today, event_config, rng)
+        for e in secs
+            append!(selected[e.id], loyalty_selected[e.id])
+            union!(booked_today, loyalty_selected[e.id])
         end
     end
-    return attendees, core_groups
+
+    # Round 3: random fill
+    for e in day_events
+        category = categories_by_id[e.category_id]
+        pool = filter(idx -> idx ∉ booked_today, base_candidates_by_category[e.category_id])
+        picked = weighted_draw(rng, people, pool, e.n - length(selected[e.id]), category, event_config)
+        random_selected[e.id] = picked
+        append!(selected[e.id], picked)
+        union!(booked_today, picked)
+        length(selected[e.id]) < e.n &&
+            @warn "Event $(e.id) on day $(e.date): only $(length(selected[e.id])) of $(e.n) places filled; " *
+                  "not enough eligible people left that day."
+    end
+
+    # record attendance; loyalty and random attendees join the loyal pool
+    for e in day_events
+        pool = get!(() -> Set{Int}(), loyal_pools, e.category_id)
+        last_sec = get!(() -> Dict{Int,Int}(), last_section, e.category_id)
+        for idx in Iterators.flatten((loyalty_selected[e.id], random_selected[e.id]))
+            push!(pool, idx)
+            last_sec[idx] = e.section_id
+        end
+
+        attendees[e.id] = selected[e.id]
+    end
+
+    # staged categories, after every other category of the day
+    staged_today = sort(filter(e -> e.date == date && e.stage_id > 0, events),
+        by=e -> (e.category_id, e.stage_id, e.section_id))
+    for cid in unique(e.category_id for e in staged_today)
+        fill_staged_draw!(attendees, people, categories_by_id[cid],
+            filter(e -> e.category_id == cid, staged_today), booked_today, event_config, rng)
+    end
+    return a
 end
 
 # Fills one staged draw, stage by stage: the overlap from the previous
