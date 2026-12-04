@@ -118,6 +118,15 @@ function compare_runs(with, without, folder)
     return df
 end
 
+# Extra infections per infection at events over all pairs of a comparison
+# table: Σ extra / Σ infected at events, a ratio of totals (each pair's own
+# ratio swings wildly when it has few infections at events). NaN if no pair
+# had any infection at events.
+function extra_per_event_infection(df)
+    infected = sum(df.infected_at_events)
+    return infected > 0 ? sum(df.total_with .- df.total_without) / infected : NaN
+end
+
 # Per metric: each run's mean and the paired difference (with minus
 # without), with a 95% interval for the mean difference (mean ± 1.96 std /
 # √pairs). An interval including 0 can't tell the runs apart from chance.
@@ -161,15 +170,12 @@ function write_comparison_summary(df, with, first_day, filename)
         row(io, "Peak day", df.peak_day_with, df.peak_day_without)
 
         println(io, "\nInfected at events (direct count, run with events only): $(fmt(mean(df.infected_at_events))) on average")
-        # per pair: extra infections overall per infection at the events
-        ratios = [(r.total_with - r.total_without) / r.infected_at_events
-                  for r in eachrow(df) if r.infected_at_events > 0]
-        if isempty(ratios)
+        ratio = extra_per_event_infection(df)
+        if isnan(ratio)
             println(io, "Extra infections per infection at events: n/a (no infections at events)")
         else
-            skipped = n - length(ratios)
-            println(io, "Extra infections per infection at events: $(fmt(mean(ratios)))" *
-                        (skipped > 0 ? " ($skipped pair(s) with no infections at events skipped)" : ""))
+            println(io, "Extra infections per infection at events: $(fmt(ratio)) " *
+                        "(all pairs' extra infections / all pairs' infections at events)")
             println(io, "  Above 1: the events cause more infections than happen at them (onward spread).")
             println(io, "  Below 1: some event infections would have happened later anyway.")
         end

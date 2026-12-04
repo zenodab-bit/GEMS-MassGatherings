@@ -11,7 +11,7 @@ Results go to `Results/compare_<n>sims_<date and time>/`:
 | File | Content |
 |---|---|
 | `with_events/`, `without_events/` | The two runs (validation and the per-event plots on `with_events/` only) |
-| `comparison.txt` | Per metric (infections overall, among attendees and others, peak height and day): each run's mean and the paired difference, with a 95% interval (including 0: run more replicates). Also the extra infections per infection at events (above 1: onward spread; below 1: some would have happened anyway). |
+| `comparison.txt` | Per metric (infections overall, among attendees and others, peak height and day): each run's mean and the paired difference, with a 95% interval (including 0: run more replicates). Also the extra infections per infection at events, as all pairs' extra infections over all pairs' infections at events (above 1: onward spread; below 1: some would have happened anyway). |
 | `comparison.csv` | The values per pair |
 | `comparison.png` | Daily infections with and without events, and the cumulative difference |
 
@@ -45,7 +45,7 @@ Any other rate works the same way, e.g. `(; rates = (; municipality_rate = m))`.
 
 All values use the same seeds. If `sweep` only changes `event_config` and/or `global_rate`, the run without events is the same for every value and runs once: 7 values cost 8 runs instead of 14.
 
-Results go to `Results/sweep_<n>sims_<date and time>/`: a `values/` folder with one `value_<value>/` per value (its runs and comparison), the shared `without_events/`, and `sweep.txt`, `.csv` and `.png` with one row or point per value. `sweep.csv` is also rewritten after every value, so a stopped sweep keeps its table so far.
+Results go to `Results/sweep_<n>sims_<date and time>/`: a `values/` folder with one `value_<value>/` per value (its runs and comparison), the shared `without_events/`, and `sweep.txt`, `.csv` and `.png` with one row or point per value. Two more plots show every replicate: `sweep_infected_at_events.png` (infected at events per value as boxplots, one panel per section, e.g. seated and standing) and, with the comparison, `sweep_extra_infections.png` (extra infections per value: mean with its 95% interval and the middle 50% of pairs, next to infected at events; and extra infections per infection at events as Σ extra / Σ infected at events, with a bootstrap 95% interval). `sweep.csv` is also rewritten after every value, so a stopped sweep keeps its table so far.
 
 **Only the runs with events**: `sweep_compare = false` skips the runs without events. Faster, but the sweep then doesn't measure the events' effect (extra infections): per value it reports infections at events, total infections (with a 95% interval), infections among attendees and others, and the peak height and day. Each value's per-replicate table is `values/value_<value>/run_summary.csv`.
 

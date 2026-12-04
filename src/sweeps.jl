@@ -4,7 +4,8 @@
 # run_sweep (the comparison with and without events for a list of values
 # of one setting, or only the runs with events), resuming a stopped sweep,
 # the date helpers with_date and with_date_range, and the sweep summary
-# (sweep.txt, .csv, .png).
+# (sweep.txt, .csv, .png, and the per-value plots sweep_infected_at_events.png
+# and sweep_extra_infections.png).
 # ===========================================================================
 
 ## === Sweeps ===
@@ -255,8 +256,6 @@ end
 # One value's comparison table as one summary row.
 function summarise_comparison(value, df)
     extra = mean_interval(df.total_with .- df.total_without)
-    ratios = [(r.total_with - r.total_without) / r.infected_at_events
-              for r in eachrow(df) if r.infected_at_events > 0]
     return (
         value = value,
         pairs = nrow(df),
@@ -265,7 +264,7 @@ function summarise_comparison(value, df)
         extra_infections = extra.mean, extra_lo = extra.lo, extra_hi = extra.hi,
         extra_attendees = mean(df.attendees_with .- df.attendees_without),
         extra_others = mean(df.others_with .- df.others_without),
-        extra_per_event_infection = isempty(ratios) ? NaN : mean(ratios),
+        extra_per_event_infection = extra_per_event_infection(df),
         peak_change = mean(df.peak_with .- df.peak_without),
         peak_day_change = mean(df.peak_day_with .- df.peak_day_without),
         peak_day_without = mean(df.peak_day_without),
@@ -336,8 +335,9 @@ function write_sweep_summary(summary, sweep_label, compare, events_only, gems_se
                     join([rpad(string(fmt(r[c[2]])), 21) for c in cols], " | "), " | ", interval)
         end
         if compare
-            println(io, "\nExtra per event infection: above 1, the events cause more infections than happen " *
-                        "at them (onward spread); below 1, some event infections would have happened later anyway.")
+            println(io, "\nExtra per event infection: all pairs' extra infections / all pairs' infections at events. " *
+                        "Above 1, the events cause more infections than happen at them (onward spread); " *
+                        "below 1, some event infections would have happened later anyway.")
             println(io, "Peak day without events, for reference: $(join(unique(fmt.(summary.peak_day_without)), ", ")).")
             println(io, "Each value's own results and comparison are in values/value_<value>/.")
         else
@@ -347,7 +347,8 @@ function write_sweep_summary(summary, sweep_label, compare, events_only, gems_se
     println("\n", read(filename, String))
 
     plot_sweep(summary, sweep_label, compare, joinpath(folder, "sweep.png"))
-    println("Saved: sweep.txt, sweep.csv, sweep.png")
+    details = plot_sweep_details(summary.value, sweep_label, compare, folder)
+    println("Saved: sweep.txt, sweep.csv, sweep.png", join(", " .* details))
 end
 
 # Against the swept value. With comparison: extra infections (with the 95%
@@ -368,7 +369,7 @@ function plot_sweep(summary, sweep_label, compare, filename)
             color=PLOT_COLORS.vermillion, linewidth=2, marker=:square)
         hline!(p1, [0], color=:gray, linestyle=:dot, label="")
 
-        p2 = plot(title="Extra infections per infection at events", xlabel=sweep_label,
+        p2 = plot(title="Extra infections per infection at events (Σ extra / Σ infected)", xlabel=sweep_label,
             ylabel="Ratio", legend=false)
         plot!(p2, x, summary.extra_per_event_infection, color=PLOT_COLORS.blue, linewidth=2, marker=:circle)
         hline!(p2, [1], color=:gray, linestyle=:dot)
@@ -386,4 +387,124 @@ function plot_sweep(summary, sweep_label, compare, filename)
 
     p = plot(p1, p2, layout=(2, 1), size=(1000, 800), dpi=300; PLOT_MARGINS...)
     savefig(p, filename)
+end
+
+
+# === Per-value plots (read from values/value_<v>/) ===
+
+# Section colours: blue and vermillion first, like the seated (blue) and
+# standing (red) plots of the concert talk.
+const SWEEP_SECTION_COLORS = [PLOT_COLORS.blue, PLOT_COLORS.vermillion, PLOT_COLORS.green,
+                              PLOT_COLORS.orange, PLOT_COLORS.purple, PLOT_COLORS.skyblue]
+
+# x positions of the swept values: the values themselves if they are
+# numbers (box width from the smallest gap), else 1, 2, ... labelled.
+function sweep_positions(values)
+    if all(v -> v isa Real, values)
+        x = Float64.(collect(values))
+        gaps = diff(sort(unique(x)))
+        return (; x, width = isempty(gaps) ? 0.7 : 0.7 * minimum(gaps), ticks = :auto)
+    end
+    return (; x = collect(1.0:length(values)), width = 0.7,
+              ticks = (1:length(values), string.(collect(values))))
+end
+
+# Two plots per sweep, from the files each value left in values/:
+# - sweep_infected_at_events.png: infected at events per replicate, one
+#   boxplot per value, one panel per section label (more than 6 labels:
+#   all events together).
+# - sweep_extra_infections.png (comparison only): extra infections per pair
+#   (mean, 95% interval, middle 50% of pairs) with infected at events, and
+#   extra infections per infection at events as a ratio of totals
+#   (Σ extra / Σ infected at events) with a bootstrap 95% interval over pairs.
+# Returns the names of the files saved.
+function plot_sweep_details(values, sweep_label, compare, folder)
+    value_dir(v) = joinpath(folder, "values", "value_$v")
+    pos = sweep_positions(values)
+    saved = String[]
+
+    # --- infected at events, by section label ---
+    rows = DataFrame(x = Float64[], replicate = Int[], label = String[], infected = Int[])
+    for (x, v) in zip(pos.x, values)
+        dir = joinpath(value_dir(v), "with_events")
+        isfile(joinpath(dir, "event_results.csv")) && isfile(joinpath(dir, "events.csv")) || continue
+        ev = CSV.read(joinpath(dir, "events.csv"), DataFrame)
+        er = CSV.read(joinpath(dir, "event_results.csv"), DataFrame)
+        er = innerjoin(er, select(ev, :id => :event_id, :label => ByRow(string) => :label), on = :event_id)
+        per = combine(groupby(er, [:replicate, :label]), :infected_at_event => sum => :infected)
+        append!(rows, DataFrame(x = x, replicate = per.replicate, label = per.label, infected = per.infected))
+    end
+    if !isempty(rows)
+        labels = unique(rows.label)
+        if length(labels) > 6
+            rows = combine(groupby(rows, [:x, :replicate]), :infected => sum => :infected)
+            rows.label = fill("all events", nrow(rows))
+            labels = ["all events"]
+        end
+        panels = map(enumerate(labels)) do (i, l)
+            sub = rows[rows.label .== l, :]
+            boxplot(sub.x, sub.infected; color = SWEEP_SECTION_COLORS[mod1(i, length(SWEEP_SECTION_COLORS))],
+                bar_width = pos.width, markersize = 3, legend = false, xticks = pos.ticks,
+                title = l == "all events" ? "Infected at events" : "Infected at events: $l",
+                xlabel = sweep_label, ylabel = "Infected")
+        end
+        p = plot(panels...; layout = (length(labels), 1), size = (1000, 450 * length(labels)), dpi = 300,
+                 PLOT_MARGINS...)
+        savefig(p, joinpath(folder, "sweep_infected_at_events.png"))
+        push!(saved, "sweep_infected_at_events.png")
+    end
+
+    # --- extra infections (comparison only) ---
+    compare || return saved
+    rng = MersenneTwister(1)   # fixed: the same intervals every time
+    stats = []
+    for (x, v) in zip(pos.x, values)
+        file = joinpath(value_dir(v), "comparison.csv")
+        isfile(file) || continue
+        df = CSV.read(file, DataFrame)
+        extra = df.total_with .- df.total_without
+        n = length(extra)
+        ratio_of(idx) = sum(df.infected_at_events[idx]) > 0 ?
+            sum(extra[idx]) / sum(df.infected_at_events[idx]) : NaN
+        boots = filter(!isnan, [ratio_of(rand(rng, 1:n, n)) for _ in 1:2000])
+        ci = mean_interval(extra)
+        push!(stats, (; x, mean = ci.mean, lo = ci.lo, hi = ci.hi,
+            q25 = quantile(extra, 0.25), q75 = quantile(extra, 0.75),
+            infected = mean(df.infected_at_events), ratio = ratio_of(1:n),
+            ratio_lo = isempty(boots) ? NaN : quantile(boots, 0.025),
+            ratio_hi = isempty(boots) ? NaN : quantile(boots, 0.975)))
+    end
+    isempty(stats) && return saved
+    s = DataFrame(identity.(stats))
+    # ribbon widths around `mid`; no interval (one pair) draws none
+    band(mid, lo, hi) = (replace(mid .- lo, NaN => 0.0), replace(hi .- mid, NaN => 0.0))
+
+    p1 = plot(title = "Extra infections caused by the events (with minus without, same seed)",
+        xlabel = sweep_label, ylabel = "Infections", legend = :topright, xticks = pos.ticks)
+    plot!(p1, s.x, s.mean; ribbon = band(s.mean, s.q25, s.q75), fillalpha = 0.15, linewidth = 0,
+        color = PLOT_COLORS.purple, label = "Middle 50% of pairs")
+    plot!(p1, s.x, s.mean; ribbon = band(s.mean, s.lo, s.hi), fillalpha = 0.35, linewidth = 2.5,
+        color = PLOT_COLORS.purple, label = "Extra infections (mean, 95% interval)")
+    plot!(p1, s.x, s.infected; color = :black, linestyle = :dash, linewidth = 2,
+        label = "Infected at events (mean)")
+    hline!(p1, [0]; color = :gray, linestyle = :dot, label = "")
+
+    # early values with few infections at events have huge intervals: keep
+    # the axis to the ratios themselves (and 0 and 1), clip the bands
+    finite = filter(isfinite, s.ratio)
+    ylo = min(isempty(finite) ? 0.0 : minimum(finite), 0.0) - 0.5
+    yhi = max(isempty(finite) ? 1.0 : maximum(finite), 1.0) + 0.5
+    clipped = any(<(ylo), s.ratio_lo) || any(>(yhi), s.ratio_hi)
+    p2 = plot(s.x, s.ratio; ribbon = band(s.ratio, s.ratio_lo, s.ratio_hi), fillalpha = 0.25, linewidth = 2,
+        color = PLOT_COLORS.purple, legend = false, ylims = (ylo, yhi), xticks = pos.ticks,
+        title = "Extra infections per infection at events (Σ extra / Σ infected, 95% interval" *
+                (clipped ? ", clipped)" : ")"),
+        xlabel = sweep_label, ylabel = "Ratio")
+    hline!(p2, [1]; color = :black, linestyle = :dash, linewidth = 1)
+    hline!(p2, [0]; color = :gray, linestyle = :dot, linewidth = 1)
+
+    p = plot(p1, p2; layout = (2, 1), size = (1000, 900), dpi = 300, PLOT_MARGINS...)
+    savefig(p, joinpath(folder, "sweep_extra_infections.png"))
+    push!(saved, "sweep_extra_infections.png")
+    return saved
 end
