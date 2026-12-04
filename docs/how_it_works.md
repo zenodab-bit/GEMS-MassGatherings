@@ -31,13 +31,21 @@ The package is compiled once and cached; the first start after a change in `src/
 
 **1. Events** (`events.jl`): each category becomes events with a date and size; for staged categories, one per venue.
 
-**2. Population and attendance** (`attendance.jl`): the population passed in, or a synthetic one. People are assigned to events as in [Configuring events](events.md), and get these columns, which GEMS copies onto its individuals: `category_ids`, `draw_ids`, `section_ids`, `stage_ids`, `event_dates`, `mean_event_contacts`, `std_event_contacts`, `cross_section_mean_contacts`, `cross_section_std_contacts` (one entry per event attended).
+**2. Population and attendance** (`attendance.jl`): the population passed in, or a synthetic one. People are assigned to events as in [Configuring events](events.md): first each category's core group, then date by date the events' other attendees. Attendance is kept on the events, not on the people: each run has a **register**, event id => the attendees' rows in the population table, which is also what's saved and analysed. `assignment` sets when the register is filled:
 
-**3. Contacts** (`contacts.jl`): an infectious attendee meets a number of different people in their section or venue (with its mean and std, capped at those present), plus cross-section contacts if set. People dead, severely ill or in hospital on the day don't attend. `daily_global_setting!` swaps each day's attendee list into the GlobalSetting (an empty one for the run without events), and stops with an error if the event columns didn't reach GEMS intact. Each further stage of a staged category gets its own pass at the end of the day; pass order doesn't matter, as people infected today only become infectious later.
+| `assignment` | Attendees are picked |
+|---|---|
+| `:setup` | all before the run (replicates can run as one GEMS batch) |
+| `:daily` | core groups before the run; each date's other attendees on the evening before it, during the run (replicates run one by one) |
+| `:auto` (default) | `:setup` for now; meant to pick `:daily` once attendance can depend on the epidemic (e.g. symptomatic people staying home) |
+
+Both draw the same random numbers in the same order, so they pick the same people and give identical results. Registers that come out equal (nothing varies per replicate) are kept once.
+
+**3. Contacts** (`contacts.jl`): an infectious attendee meets a number of different people in their section or venue (with its mean and std, capped at those present), plus cross-section contacts if set. People dead, severely ill or in hospital on the day don't attend; their spots stay empty. `daily_global_setting!` builds each day's attendee list from the register (in population order, which keeps the results identical to having everyone in the GlobalSetting) and swaps it into the GlobalSetting, with a lookup person => event for the contacts (an empty list for the run without events, whose register is still filled). It stops with an error if an attendee isn't in GEMS's population or is at two events in one pass. Each further stage of a staged category gets its own pass at the end of the day; pass order doesn't matter, as people infected today only become infectious later.
 
 **4. Transmission** (`transmission.jl`): a contact infects with its setting type's rate from the TOML (households by size, events `global_rate`), unless the contact has recovered.
 
-**5. GEMS runs** the replicates: as one batch, or one by one with per-replicate setups, branching, picked histories or staged categories.
+**5. GEMS runs** the replicates: as one batch, or one by one with per-replicate setups, branching, picked histories, staged categories or `assignment = :daily`.
 
 **6. Results** (`results.jl`): per event and replicate, each attendee is classified as of the event day: absent (dead, severe or hospitalised), susceptible, infectious, exposed, recovered, infected elsewhere that day, or infected at the event.
 
@@ -53,7 +61,7 @@ The package is compiled once and cached; the first start after a change in `src/
 | `validation.txt` | The checks (with `run_validation`) |
 | `events.csv` | One row per event (per venue for staged categories, with `stage_id`), with its full `name` and its short `label` used in plots |
 | `event_results.csv` | One row per replicate and event: `assigned` (people actually assigned) and every compartment; with branching or histories, `history` and `future` |
-| `attendance.jld2` | `"attendees"` (event id => person ids) and `"core_groups"` (category id => person ids), one per replicate with `vary_per_replicate` |
+| `attendance.jld2` | `"attendees"` (event id => person ids, from the register) and `"core_groups"` (category id => person ids), one per replicate with `vary_per_replicate` |
 | `*.png` | Epidemic curves (`epidemic_overview`), cases by setting, infected at each event (`infected_boxplot`) |
 | `infected_by_section/` | Per section or venue, the share of susceptible attendees infected at each draw; files named `<category>_<section>` or `<category>_<stage>_<venue>` |
 | `seir/` | Per event, the attendees' states on the event day; files named after the event's full name |

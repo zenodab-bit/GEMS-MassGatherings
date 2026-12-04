@@ -3,7 +3,8 @@
 #
 # Quick end-to-end check after changing the code: run_scenario on a small
 # synthetic population with its own config below, using most features, then
-# the comparison without events and a small sweep. Results go to
+# the comparison without events, the same runs with assignment = :daily
+# (checked against the first) and a small sweep. Results go to
 # Results/test_<n>. Run from the project folder: julia -t 8 test/test.jl
 # ===========================================================================
 
@@ -13,6 +14,7 @@ import Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 
 using MassGatherings
+using GEMS: runs, infections   # to check the daily assignment's infections
 
 using TOML            # to write the test's own copy of the TOML
 
@@ -24,6 +26,9 @@ run_validation = true
 compare_without_events = true
 # also a small sweep (3 more runs) with per-replicate setups; false skips it
 test_sweep = true
+# also the first runs again with assignment = :daily (attendees picked each
+# evening), checked against them; false skips it
+test_daily = true
 pop_size = 5_000       # synthetic population size
 
 # The main TOML with a shorter run and more initial infections (0.0001
@@ -140,8 +145,21 @@ scenario = (;
     run_info = (; pop_size))
 
 try
-    compare_without_events ? run_comparison(event_config; scenario...) :
-                             run_scenario(event_config; scenario...)
+    first_run = compare_without_events ? run_comparison(event_config; scenario...).with :
+                                         run_scenario(event_config; scenario...)
+
+    # the same runs with attendees picked each evening during the run instead
+    # of all at setup: must pick the same people and give the same infections
+    if test_daily
+        daily = run_scenario(event_config; scenario..., assignment = :daily,
+                             results_name = "test_$test_number/daily")
+        infected(r) = [sort(collect(zip(infections(rd).tick, infections(rd).id_b))) for rd in runs(r.bd)]
+        daily.setups == first_run.setups ||
+            error("assignment = :daily picked other attendees than assignment at setup.")
+        infected(daily) == infected(first_run) ||
+            error("assignment = :daily gave other infections than assignment at setup.")
+        println("\nassignment = :daily: same attendees and infections as at setup.")
+    end
 
     # moves the football's 10-day window; only the events change, so the
     # run without events is shared
